@@ -1,0 +1,13 @@
+version: v2
+clean: true
+plugins:
+  - local: [go, tool, protoc-gen-go]
+    out: gen/pb
+    opt: [paths=source_relative]
+  - local: [go, tool, protoc-gen-go-grpc]
+    out: gen/pb
+    opt: [paths=source_relative]
+  # Gateway shares go_package with the messages, so its output lives in gen/pb too.
+  - local: [go, tool, protoc-gen-grpc-gateway]
+    out: gen/pb
+    opt: [paths=source_relative]

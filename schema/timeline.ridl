@@ -1,0 +1,50 @@
+webrpc = v1
+
+name = timeline
+version = v1.0.0
+basepath = /rpc
+
+struct User
+  - id: string
+  - username: string
+  - name: string
+  - description: string
+  - profileImageUrl: string
+  - verified: bool
+  - followersCount: int64
+  - followingCount: int64
+  - createdAt: timestamp
+
+struct Metrics
+  - retweetCount: int64
+  - replyCount: int64
+  - likeCount: int64
+  - quoteCount: int64
+  - impressionCount: int64
+
+struct Entities
+  - hashtags: []string
+  - mentions: []string
+  - urls: []string
+
+struct Tweet
+  - id: string
+  - text: string
+  - lang: string
+  - createdAt: timestamp
+  - author: User
+  - metrics: Metrics
+  - entities: Entities
+  - mediaUrls: []string
+  - replyToId?: string
+
+struct TimelineRequest
+  - userId: string
+  - cursor: string
+  - limit: int32
+  - excludeReplies: bool
+  - seenIds: []string
+
+service Timeline
+  - GetTimeline(req: TimelineRequest) => (tweets: []Tweet, nextCursor: string)
+  - StreamTimeline(req: TimelineRequest) => stream (tweet: Tweet)
