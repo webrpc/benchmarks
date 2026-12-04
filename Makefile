@@ -1,7 +1,7 @@
 WEBRPC_GEN ?= go tool webrpc-gen
 SCHEMA     := schema/timeline.ridl
 
-.PHONY: generate certs micro bench clean
+.PHONY: generate certs micro bench bench-quick charts clean
 
 generate:
 	go tool buf generate
@@ -15,9 +15,15 @@ certs:
 micro:
 	go test -run '^$$' -bench . -benchmem ./micro
 
-# TODO: filled in by the runner step (scripts/run.sh).
 bench:
-	@echo "bench: not implemented yet" && exit 1
+	scripts/run.sh
+
+bench-quick:
+	scripts/run.sh -quick
+
+# Usage: make charts SUMMARY=results/<run>/summary.json
+charts:
+	go run ./cmd/charts -summary $(SUMMARY)
 
 clean:
 	rm -rf certs bin
