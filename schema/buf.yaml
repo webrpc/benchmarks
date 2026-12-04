@@ -1,5 +1,5 @@
 version: v2
 modules:
-  - path: schema
+  - path: .
 deps:
   - buf.build/googleapis/googleapis
