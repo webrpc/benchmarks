@@ -16,8 +16,13 @@ The client is a Go loadgen that speaks each protocol exactly as a browser would.
 | `rest` | JSON straight to a hand-written `net/http` handler + `encoding/json`: what teams write without codegen |
 | `grpc-gateway` | REST/JSON → grpc-gateway → gRPC. Gateway runs in the same process and dials the gRPC server over loopback (the documented default) |
 | `grpc-web` | gRPC-Web → Envoy `grpc_web` filter → gRPC over h2c. Loadgen speaks gRPC-Web with the connect-go client library (client only) |
+| `connect-json` | Connect protocol, JSON (`protojson`), straight to a connect-go server |
+| `connect-proto` | Connect protocol, protobuf binary, same server |
+| `connect-grpcweb` | gRPC-Web answered natively by the same connect-go server, no Envoy |
+| `twirp-json` | Twirp, JSON (`protojson`), straight to a Twirp server |
+| `twirp-proto` | Twirp, protobuf binary, same server |
 
-Transports, browser-facing side: HTTP/1.1 and HTTP/2 + TLS. 6 contenders × 2 transports = 12 pairs.
+Transports, browser-facing side: HTTP/1.1 and HTTP/2 + TLS. 11 contenders × 2 transports = 22 pairs.
 
 Metrics:
 1. Encode/decode cost per library (`go test -bench`).
@@ -208,7 +213,7 @@ Synthetic, seeded, no real Twitter/X data.
 schema/      timeline.ridl, timeline.proto
 gen/         generated code, checked in (webrpcjsonv1/, webrpcjsonv2/, webrpcsonic/, pb/, gateway/)
 fixture/     seeded payload generator
-servers/     webrpc-jsonv1, webrpc-jsonv2, webrpc-sonic, rest, grpc-gateway, grpc (backend for grpc-web)
+servers/     webrpc-jsonv1, webrpc-jsonv2, webrpc-sonic, rest, grpc-gateway, grpc (backend for grpc-web), connect, twirp
 envoy/       envoy.yaml for grpc-web
 loadgen/     one Go client binary
 micro/       go test -bench
@@ -268,7 +273,7 @@ results/     <YYYY-MM-DD>-<webrpc-version>/ raw + meta.json + summary.json
 8. **Runner.** `scripts/run.sh` builds, starts each server (and Envoy) pinned, runs warmup, max,
    rate, size for every contender × transport, writes `results/<run>/`, derives `summary.json`.
    `-quick` runs 1 round × 5 s for local iteration.
-   Verify: `-quick` finishes in under 5 minutes; a full run (12 pairs) in under 50.
+   Verify: `-quick` finishes in under 5 minutes; a full run (22 pairs) in under 90.
 9. **README.** Method, hardware, versions, how to reproduce, how to read the results.
    Verify: a fresh clone follows the README to a finished run without other steps.
 10. **CI workflow.** `.github/workflows/bench.yml`: `workflow_dispatch` plus a weekly schedule.
@@ -287,8 +292,7 @@ results/     <YYYY-MM-DD>-<webrpc-version>/ raw + meta.json + summary.json
 
 - Service-to-service (native gRPC, h2c between backends).
 - Real browsers. The loadgen speaks the browser's protocols.
-- Later, as one follow-up batch: Connect (JSON, protobuf, native gRPC-Web), Twirp (protobuf),
-  Envoy gRPC-JSON transcoder.
+- Envoy gRPC-JSON transcoder (later).
 - Non-Go targets.
 - TLS handshake cost (connection setup), mTLS.
 - A perf-regression gate in webrpc CI.
