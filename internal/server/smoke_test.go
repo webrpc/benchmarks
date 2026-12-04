@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	connectrpc "connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -20,15 +22,18 @@ import (
 
 	"github.com/webrpc/benchmarks/fixture"
 	"github.com/webrpc/benchmarks/gen/pb"
+	"github.com/webrpc/benchmarks/gen/pb/pbconnect"
 	"github.com/webrpc/benchmarks/gen/webrpcjsonv1"
 	"github.com/webrpc/benchmarks/gen/webrpcjsonv2"
 	"github.com/webrpc/benchmarks/gen/webrpcsonic"
 	"github.com/webrpc/benchmarks/internal/certgen"
 	"github.com/webrpc/benchmarks/internal/restapi"
+	"github.com/webrpc/benchmarks/internal/server/connect"
 	"github.com/webrpc/benchmarks/internal/server/grpcbackend"
 	"github.com/webrpc/benchmarks/internal/server/grpcgateway"
 	"github.com/webrpc/benchmarks/internal/server/rest"
 	"github.com/webrpc/benchmarks/internal/server/serve"
+	"github.com/webrpc/benchmarks/internal/server/twirp"
 	srvwebrpcjsonv1 "github.com/webrpc/benchmarks/internal/server/webrpcjsonv1"
 	srvwebrpcjsonv2 "github.com/webrpc/benchmarks/internal/server/webrpcjsonv2"
 	srvwebrpcsonic "github.com/webrpc/benchmarks/internal/server/webrpcsonic"
@@ -163,6 +168,54 @@ func TestBrowserFacingServers(t *testing.T) {
 			}
 			if !proto.Equal(&got, fixture.PBResponse()) {
 				t.Fatal("grpc-gateway response differs from fixture")
+			}
+		}},
+		{"connect-json", connect.Handler(), func(t *testing.T, base string, hc *http.Client) {
+			c := pbconnect.NewTimelineClient(connectrpc.NewClient(connecthttp.NewTransport(hc, base, connecthttp.WithProtoJSON())))
+			got, err := c.GetTimeline(context.Background(), fixture.PBRequest())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !proto.Equal(got, fixture.PBResponse()) {
+				t.Fatal("connect-json response differs from fixture")
+			}
+		}},
+		{"connect-proto", connect.Handler(), func(t *testing.T, base string, hc *http.Client) {
+			c := pbconnect.NewTimelineClient(connectrpc.NewClient(connecthttp.NewTransport(hc, base)))
+			got, err := c.GetTimeline(context.Background(), fixture.PBRequest())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !proto.Equal(got, fixture.PBResponse()) {
+				t.Fatal("connect-proto response differs from fixture")
+			}
+		}},
+		{"connect-grpcweb", connect.Handler(), func(t *testing.T, base string, hc *http.Client) {
+			c := pbconnect.NewTimelineClient(connectrpc.NewClient(connecthttp.NewTransport(hc, base, connecthttp.WithGRPCWeb())))
+			got, err := c.GetTimeline(context.Background(), fixture.PBRequest())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !proto.Equal(got, fixture.PBResponse()) {
+				t.Fatal("connect-grpcweb response differs from fixture")
+			}
+		}},
+		{"twirp-json", twirp.Handler(), func(t *testing.T, base string, hc *http.Client) {
+			got, err := pb.NewTimelineJSONClient(base, hc).GetTimeline(context.Background(), fixture.PBRequest())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !proto.Equal(got, fixture.PBResponse()) {
+				t.Fatal("twirp-json response differs from fixture")
+			}
+		}},
+		{"twirp-proto", twirp.Handler(), func(t *testing.T, base string, hc *http.Client) {
+			got, err := pb.NewTimelineProtobufClient(base, hc).GetTimeline(context.Background(), fixture.PBRequest())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !proto.Equal(got, fixture.PBResponse()) {
+				t.Fatal("twirp-proto response differs from fixture")
 			}
 		}},
 	}

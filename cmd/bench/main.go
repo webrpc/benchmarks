@@ -30,7 +30,8 @@ const (
 	basePort        = 18100
 )
 
-var allContenders = []string{"webrpc-jsonv1", "webrpc-jsonv2", "webrpc-sonic", "rest", "grpc-gateway", "grpc-web"}
+var allContenders = []string{"webrpc-jsonv1", "webrpc-jsonv2", "webrpc-sonic", "rest", "grpc-gateway", "grpc-web",
+	"connect-json", "connect-proto", "connect-grpcweb", "twirp-json", "twirp-proto"}
 
 type opts struct {
 	rounds                 int
@@ -137,7 +138,7 @@ func (e *env) run() error {
 		}
 	}
 	log.Print("building")
-	for _, c := range []string{"webrpc-jsonv1", "webrpc-jsonv2", "webrpc-sonic", "rest", "grpc-gateway", "grpc"} {
+	for _, c := range []string{"webrpc-jsonv1", "webrpc-jsonv2", "webrpc-sonic", "rest", "grpc-gateway", "grpc", "connect", "twirp"} {
 		if out, err := exec.Command("go", "build", "-o", "bin/"+c, "./servers/"+c).CombinedOutput(); err != nil {
 			return fmt.Errorf("build %s: %v\n%s", c, err, out)
 		}
@@ -218,30 +219,48 @@ func (e *env) run() error {
 	return nil
 }
 
-func (e *env) addr(c, tp string, idx int) string {
+// serverOf names the binary that answers contender c; Connect and Twirp contenders share one server each.
+func serverOf(c string) string {
+	switch {
+	case strings.HasPrefix(c, "connect-"):
+		return "connect"
+	case strings.HasPrefix(c, "twirp-"):
+		return "twirp"
+	}
+	return c
+}
+
+// addr is where loadgen dials contender c; addrs maps each started server to its address.
+func (e *env) addr(c, tp string, addrs map[string]string) string {
 	if c == "grpc-web" {
 		if tp == loadgen.H2TLS {
 			return envoyH2TLSAddr
 		}
 		return envoyHTTP1Addr
 	}
-	return "127.0.0.1:" + strconv.Itoa(basePort+idx)
+	return addrs[serverOf(c)]
 }
 
 func (e *env) runTransport(tp string, contenders []string) ([]summary.Result, int, error) {
 	log.Printf("== transport %s: starting servers", tp)
+	addrs := map[string]string{}
 	var servers []*exec.Cmd
-	for i, c := range contenders {
+	for _, c := range contenders {
 		if c == "grpc-web" {
 			continue
 		}
-		a := e.addr(c, tp, i)
-		if err := e.start(c+"-"+tp, "bin/"+c, "-addr", a, "-transport", tp); err != nil {
+		s := serverOf(c)
+		if _, ok := addrs[s]; ok {
+			continue
+		}
+		a := "127.0.0.1:" + strconv.Itoa(basePort+len(addrs))
+		addrs[s] = a
+		if err := e.start(s+"-"+tp, "bin/"+s, "-addr", a, "-transport", tp); err != nil {
 			return nil, 0, err
 		}
 		servers = append(servers, e.procs[len(e.procs)-1])
 		if err := waitTCP(a); err != nil {
-			return nil, 0, fmt.Errorf("%s: %w (see %s/logs)", c, err, e.runDir)
+			return nil, 0, fmt.Errorf("%s: %w (see %s/logs)", s, err, e.runDir)
 		}
 	}
 	defer func() {
@@ -252,8 +271,8 @@ func (e *env) runTransport(tp string, contenders []string) ([]summary.Result, in
 		e.procs = e.procs[:len(e.procs)-len(servers)]
 	}()
 
-	lg := func(c string, idx int, mode string, d time.Duration, rate int) (loadgen.Result, error) {
-		args := []string{"-target", c, "-transport", tp, "-mode", mode, "-addr", e.addr(c, tp, idx),
+	lg := func(c string, mode string, d time.Duration, rate int) (loadgen.Result, error) {
+		args := []string{"-target", c, "-transport", tp, "-mode", mode, "-addr", e.addr(c, tp, addrs),
 			"-duration", d.String(), "-conns", strconv.Itoa(e.o.conns)}
 		if rate > 0 {
 			args = append(args, "-rate", strconv.Itoa(rate))
@@ -292,17 +311,17 @@ func (e *env) runTransport(tp string, contenders []string) ([]summary.Result, in
 	}
 
 	log.Printf("warmup %s", e.o.warmup)
-	for i, c := range contenders {
-		if _, err := lg(c, i, "max", e.o.warmup, 0); err != nil {
+	for _, c := range contenders {
+		if _, err := lg(c, "max", e.o.warmup, 0); err != nil {
 			return nil, 0, err
 		}
 	}
 
 	maxRPS := map[string][]float64{}
 	for r := 1; r <= e.o.rounds; r++ {
-		for i, c := range contenders {
+		for _, c := range contenders {
 			log.Printf("%s max round %d/%d %s", tp, r, e.o.rounds, c)
-			res, err := lg(c, i, "max", e.o.duration, 0)
+			res, err := lg(c, "max", e.o.duration, 0)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -321,9 +340,9 @@ func (e *env) runTransport(tp string, contenders []string) ([]summary.Result, in
 
 	p50, p90, p99 := map[string][]float64{}, map[string][]float64{}, map[string][]float64{}
 	for r := 1; r <= e.o.rounds; r++ {
-		for i, c := range contenders {
+		for _, c := range contenders {
 			log.Printf("%s rate round %d/%d %s", tp, r, e.o.rounds, c)
-			res, err := lg(c, i, "rate", e.o.duration, rate)
+			res, err := lg(c, "rate", e.o.duration, rate)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -337,8 +356,8 @@ func (e *env) runTransport(tp string, contenders []string) ([]summary.Result, in
 	}
 
 	var out []summary.Result
-	for i, c := range contenders {
-		sz, err := lg(c, i, "size", 0, 0)
+	for _, c := range contenders {
+		sz, err := lg(c, "size", 0, 0)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -445,7 +464,7 @@ func (e *env) writeMeta(webrpcVer, cpu string, skipped, contenders []string) err
 	for _, m := range []string{
 		"github.com/webrpc/webrpc", "github.com/bytedance/sonic", "google.golang.org/grpc",
 		"github.com/grpc-ecosystem/grpc-gateway/v2", "google.golang.org/protobuf",
-		"connectrpc.com/connect/v2", "github.com/HdrHistogram/hdrhistogram-go",
+		"connectrpc.com/connect/v2", "github.com/twitchtv/twirp", "github.com/HdrHistogram/hdrhistogram-go",
 	} {
 		deps[m] = goModVersion(m)
 	}

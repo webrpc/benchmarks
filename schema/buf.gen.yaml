@@ -11,3 +11,10 @@ plugins:
   - local: [go, tool, protoc-gen-grpc-gateway]
     out: gen/pb
     opt: [paths=source_relative]
+  # Connect's default package_suffix puts its code in gen/pb/timelinev1connect, apart from the grpc types.
+  - local: [go, tool, protoc-gen-connect-go]
+    out: gen/pb
+    opt: [paths=source_relative]
+  - local: [go, tool, protoc-gen-twirp]
+    out: gen/pb
+    opt: [paths=source_relative]

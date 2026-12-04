@@ -14,9 +14,11 @@ import (
 
 	"github.com/webrpc/benchmarks/fixture"
 	"github.com/webrpc/benchmarks/internal/certgen"
+	"github.com/webrpc/benchmarks/internal/server/connect"
 	"github.com/webrpc/benchmarks/internal/server/grpcgateway"
 	"github.com/webrpc/benchmarks/internal/server/rest"
 	"github.com/webrpc/benchmarks/internal/server/serve"
+	"github.com/webrpc/benchmarks/internal/server/twirp"
 	srvv1 "github.com/webrpc/benchmarks/internal/server/webrpcjsonv1"
 	srvv2 "github.com/webrpc/benchmarks/internal/server/webrpcjsonv2"
 	srvsonic "github.com/webrpc/benchmarks/internal/server/webrpcsonic"
@@ -52,12 +54,17 @@ func TestAllTargets(t *testing.T) {
 	}
 	t.Cleanup(stop)
 	handlers := map[string]http.Handler{
-		"webrpc-jsonv1": srvv1.Handler(),
-		"webrpc-jsonv2": srvv2.Handler(),
-		"webrpc-sonic":  srvsonic.Handler(),
-		"rest":          rest.Handler(),
-		"grpc-gateway":  gw,
-		"grpc-web":      fakeGRPCWeb(),
+		"webrpc-jsonv1":   srvv1.Handler(),
+		"webrpc-jsonv2":   srvv2.Handler(),
+		"webrpc-sonic":    srvsonic.Handler(),
+		"rest":            rest.Handler(),
+		"grpc-gateway":    gw,
+		"grpc-web":        fakeGRPCWeb(),
+		"connect-json":    connect.Handler(),
+		"connect-proto":   connect.Handler(),
+		"connect-grpcweb": connect.Handler(),
+		"twirp-json":      twirp.Handler(),
+		"twirp-proto":     twirp.Handler(),
 	}
 	for name, h := range handlers {
 		for _, tp := range []string{serve.HTTP1, serve.H2TLS} {

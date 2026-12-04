@@ -16,6 +16,7 @@ import (
 
 	"github.com/webrpc/benchmarks/fixture"
 	"github.com/webrpc/benchmarks/gen/pb"
+	"github.com/webrpc/benchmarks/gen/pb/pbconnect"
 	"github.com/webrpc/benchmarks/gen/webrpcjsonv1"
 	"github.com/webrpc/benchmarks/gen/webrpcjsonv2"
 	"github.com/webrpc/benchmarks/gen/webrpcsonic"
@@ -87,8 +88,22 @@ var targets = map[string]factory{
 			return checkLen(len(resp.Tweets), nil)
 		}
 	},
-	"grpc-web": func(base string, hc *http.Client) Call {
-		client := connect.NewClient(connecthttp.NewTransport(hc, base, connecthttp.WithGRPCWeb()))
+	"grpc-web":        grpcWeb(),
+	"connect-grpcweb": grpcWeb(connecthttp.WithCompressors()),
+	"connect-json":    connectTarget(connecthttp.WithProtoJSON(), connecthttp.WithCompressors()),
+	"connect-proto":   connectTarget(connecthttp.WithCompressors()),
+	"twirp-json": func(base string, hc *http.Client) Call {
+		return timelineCall(pb.NewTimelineJSONClient(base, hc), fixture.PBRequest())
+	},
+	"twirp-proto": func(base string, hc *http.Client) Call {
+		return timelineCall(pb.NewTimelineProtobufClient(base, hc), fixture.PBRequest())
+	},
+}
+
+// grpcWeb is shared by grpc-web (Envoy) and connect-grpcweb (native): same client, different server.
+func grpcWeb(opts ...connecthttp.Option) factory {
+	return func(base string, hc *http.Client) Call {
+		client := connect.NewClient(connecthttp.NewTransport(hc, base, append([]connecthttp.Option{connecthttp.WithGRPCWeb()}, opts...)...))
 		spec := connect.Spec{StreamType: connect.StreamTypeUnary, Procedure: "/timeline.v1.Timeline/GetTimeline"}
 		req := fixture.PBRequest()
 		return func(ctx context.Context) error {
@@ -98,7 +113,32 @@ var targets = map[string]factory{
 			}
 			return checkLen(len(resp.Tweets), nil)
 		}
-	},
+	}
+}
+
+// connectTarget sends no Accept-Encoding: the size mode counts identity bodies, as for the other contenders.
+func connectTarget(opts ...connecthttp.Option) factory {
+	return func(base string, hc *http.Client) Call {
+		c := pbconnect.NewTimelineClient(connect.NewClient(connecthttp.NewTransport(hc, base, opts...)))
+		req := fixture.PBRequest()
+		return func(ctx context.Context) error {
+			resp, err := c.GetTimeline(ctx, req)
+			if err != nil {
+				return err
+			}
+			return checkLen(len(resp.Tweets), nil)
+		}
+	}
+}
+
+func timelineCall(c pb.Timeline, req *pb.TimelineRequest) Call {
+	return func(ctx context.Context) error {
+		resp, err := c.GetTimeline(ctx, req)
+		if err != nil {
+			return err
+		}
+		return checkLen(len(resp.Tweets), nil)
+	}
 }
 
 // Targets lists the supported -target names.
