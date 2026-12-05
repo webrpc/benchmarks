@@ -18,43 +18,53 @@ import (
 	"github.com/webrpc/benchmarks/fixture"
 )
 
-func main() {
-	out := flag.String("out", "web/fixture", "output directory")
-	flag.Parse()
-	if err := os.MkdirAll(*out, 0o755); err != nil {
-		log.Fatal(err)
-	}
-	write := func(name string, b []byte) {
-		if err := os.WriteFile(filepath.Join(*out, name), b, 0o644); err != nil {
-			log.Fatal(err)
-		}
-	}
+// render returns every output file by name.
+func render() (map[string][]byte, error) {
+	files := map[string][]byte{}
 
 	for name, v := range map[string]any{"request.json": fixture.Request(), "response.json": fixture.Response()} {
 		b, err := json.Marshal(v)
 		if err != nil {
-			log.Fatal(err)
+			return nil, err
 		}
-		write(name, b)
+		files[name] = b
 	}
 
 	pbs := map[string]proto.Message{"request": fixture.PBRequest(), "response": fixture.PBResponse()}
 	for name, m := range pbs {
 		pj, err := protojson.Marshal(m)
 		if err != nil {
-			log.Fatal(err)
+			return nil, err
 		}
 		// protojson adds random whitespace on purpose; compact it so the output is byte-stable.
 		var buf bytes.Buffer
 		if err := json.Compact(&buf, pj); err != nil {
-			log.Fatal(err)
+			return nil, err
 		}
-		write(name+".protojson.json", buf.Bytes())
+		files[name+".protojson.json"] = buf.Bytes()
 
 		bin, err := proto.MarshalOptions{Deterministic: true}.Marshal(m)
 		if err != nil {
+			return nil, err
+		}
+		files[name+".bin"] = bin
+	}
+	return files, nil
+}
+
+func main() {
+	out := flag.String("out", "web/fixture", "output directory")
+	flag.Parse()
+	if err := os.MkdirAll(*out, 0o755); err != nil {
+		log.Fatal(err)
+	}
+	files, err := render()
+	if err != nil {
+		log.Fatal(err)
+	}
+	for name, b := range files {
+		if err := os.WriteFile(filepath.Join(*out, name), b, 0o644); err != nil {
 			log.Fatal(err)
 		}
-		write(name+".bin", bin)
 	}
 }
