@@ -1,0 +1,16 @@
+version: v2
+clean: true
+plugins:
+  # Messages and Connect service for @bufbuild/protobuf, @connectrpc/connect-web and the Twirp fetch client.
+  - local: [web/node_modules/.bin/protoc-gen-es]
+    out: web/gen/es
+    opt: [target=ts]
+    include_imports: true
+  # Classic grpc-web: google-protobuf messages (commonjs, binary) plus the grpcweb-mode (binary) client stub.
+  - local: [web/node_modules/.bin/protoc-gen-js]
+    out: web/gen/grpcweb
+    opt: [import_style=commonjs,binary]
+    include_imports: true
+  - local: [web/node_modules/.bin/protoc-gen-grpc-web]
+    out: web/gen/grpcweb
+    opt: [import_style=commonjs+dts,mode=grpcweb]
