@@ -28,3 +28,14 @@ func TestRateFor(t *testing.T) {
 		t.Fatalf("got %d", got)
 	}
 }
+
+func TestCommonRateAcrossTransports(t *testing.T) {
+	// The slowest median is on h2tls, so it sets the one rate for every transport.
+	got := CommonRate(map[string][]float64{
+		"http1": {40000, 30000},
+		"h2tls": {60000, 12000},
+	})
+	if got != 6000 {
+		t.Fatalf("got %d, want 6000", got)
+	}
+}

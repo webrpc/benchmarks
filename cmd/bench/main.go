@@ -1,4 +1,5 @@
 // Command bench builds and starts every server, drives loadgen against them and writes results/<run>/.
+// stdout carries one line, the run directory; everything else is logged to stderr.
 package main
 
 import (
@@ -7,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math/rand"
 	"net"
 	"os"
 	"os/exec"
@@ -27,7 +29,9 @@ const (
 	grpcBackendAddr = "127.0.0.1:19090"
 	envoyHTTP1Addr  = "127.0.0.1:18080"
 	envoyH2TLSAddr  = "127.0.0.1:18443"
+	envoyAdminAddr  = "127.0.0.1:19901"
 	basePort        = 18100
+	readyTimeout    = 20 * time.Second
 )
 
 var allContenders = []string{"webrpc-jsonv1", "webrpc-jsonv2", "webrpc-sonic", "rest", "grpc-gateway", "grpc-web",
@@ -36,20 +40,57 @@ var allContenders = []string{"webrpc-jsonv1", "webrpc-jsonv2", "webrpc-sonic", "
 type opts struct {
 	rounds                 int
 	duration, warmup       time.Duration
-	conns                  int
+	concurrency            int
 	contenders, transports string
 	quick                  bool
 	out                    string
+	seed                   int64
+}
+
+// proc is a child process with a watcher, so a crash is noticed instead of timing out later.
+type proc struct {
+	name string
+	cmd  *exec.Cmd
+	done chan struct{}
+}
+
+func (p *proc) exited() bool {
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *proc) kill() {
+	syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+	<-p.done
+}
+
+// cell collects every round of one contender on one transport.
+type cell struct {
+	maxRPS, maxLG, maxSrv      []float64
+	rateLG, rateSrv            []float64
+	p50, p90, p99, achieved    []float64
+	lag                        []float64
+	errors                     int64
+	maxFlagged, rateFlagged    bool
+	flaggedRounds              int
+	reasons                    []string
+	reqBytes, respBytes, gzipB int64
 }
 
 type env struct {
 	o        opts
 	ctx      context.Context
+	rng      *rand.Rand
 	pinned   bool
 	envoy    string // path or ""
 	runDir   string
 	rawFiles map[string]*os.File
-	procs    []*exec.Cmd
+	globals  []*proc // grpc backend and Envoy live for the whole run
+	cells    map[string]*cell
 }
 
 func main() {
@@ -57,18 +98,20 @@ func main() {
 	flag.IntVar(&o.rounds, "rounds", 10, "measurement rounds per mode")
 	flag.DurationVar(&o.duration, "duration", 10*time.Second, "length of each measured run")
 	flag.DurationVar(&o.warmup, "warmup", 10*time.Second, "warmup per contender")
-	flag.IntVar(&o.conns, "conns", 64, "virtual users (connections)")
+	flag.IntVar(&o.concurrency, "concurrency", 64, "concurrent calls: h2tls shares one connection, http1 uses one connection per call")
+	flag.IntVar(&o.concurrency, "conns", 64, "alias of -concurrency")
 	flag.StringVar(&o.contenders, "contenders", strings.Join(allContenders, ","), "comma-separated contenders")
 	flag.StringVar(&o.transports, "transports", "http1,h2tls", "comma-separated transports")
 	flag.BoolVar(&o.quick, "quick", false, "1 round x 5s, 2s warmup")
 	flag.StringVar(&o.out, "out", "results", "results root directory")
+	flag.Int64Var(&o.seed, "seed", time.Now().UnixNano(), "seed of the contender and transport order shuffles (default: time-based)")
 	flag.Parse()
 	if o.quick {
 		o.rounds, o.duration, o.warmup = 1, 5*time.Second, 2*time.Second
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	e := &env{o: o, ctx: ctx, rawFiles: map[string]*os.File{}}
+	e := &env{o: o, ctx: ctx, rng: rand.New(rand.NewSource(o.seed)), rawFiles: map[string]*os.File{}, cells: map[string]*cell{}}
 	err := e.run()
 	e.cleanup()
 	if err != nil {
@@ -78,16 +121,20 @@ func main() {
 }
 
 func (e *env) cleanup() {
-	for _, p := range e.procs {
-		if p.Process != nil {
-			syscall.Kill(-p.Process.Pid, syscall.SIGKILL)
-			p.Wait()
-		}
+	for _, p := range e.globals {
+		p.kill()
 	}
-	e.procs = nil
+	e.globals = nil
 	for _, f := range e.rawFiles {
 		f.Close()
 	}
+}
+
+// shuffled returns a shuffled copy of in; the same seed gives the same sequence of orders.
+func shuffled(rng *rand.Rand, in []string) []string {
+	out := append([]string(nil), in...)
+	rng.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
+	return out
 }
 
 func sh(name string, args ...string) string {
@@ -106,8 +153,35 @@ func goModVersion(path string) string {
 	return v
 }
 
+// checkPortsFree fails fast when something already listens on a port the run needs.
+func checkPortsFree(addrs []string) error {
+	for _, a := range addrs {
+		l, err := net.Listen("tcp", a)
+		if err != nil {
+			return fmt.Errorf("port %s is busy (stale bench or server process?): %w", a, err)
+		}
+		l.Close()
+	}
+	return nil
+}
+
+func (e *env) neededAddrs(contenders []string) []string {
+	var addrs []string
+	servers := map[string]bool{}
+	for _, c := range contenders {
+		if c == "grpc-web" {
+			addrs = append(addrs, grpcBackendAddr, envoyHTTP1Addr, envoyH2TLSAddr, envoyAdminAddr)
+			continue
+		}
+		if s := serverOf(c); !servers[s] {
+			servers[s] = true
+			addrs = append(addrs, "127.0.0.1:"+strconv.Itoa(basePort+len(servers)-1))
+		}
+	}
+	return addrs
+}
+
 func (e *env) run() error {
-	transports := strings.Split(e.o.transports, ",")
 	var contenders, skipped []string
 	e.envoy, _ = exec.LookPath("envoy")
 	for _, c := range strings.Split(e.o.contenders, ",") {
@@ -121,9 +195,13 @@ func (e *env) run() error {
 	if len(contenders) == 0 {
 		return fmt.Errorf("no contenders")
 	}
+	if err := checkPortsFree(e.neededAddrs(contenders)); err != nil {
+		return err
+	}
 	if _, err := exec.LookPath("taskset"); err == nil && runtime.GOOS == "linux" {
 		e.pinned = true
 	}
+	transports := shuffled(e.rng, strings.Split(e.o.transports, ","))
 
 	// Build everything once.
 	if err := os.MkdirAll("bin", 0o755); err != nil {
@@ -148,75 +226,254 @@ func (e *env) run() error {
 	}
 
 	webrpcVer := goModVersion("github.com/webrpc/webrpc")
-	date := time.Now().Format("2006-01-02")
-	e.runDir = filepath.Join(e.o.out, fmt.Sprintf("%s-%s-%s-%s", date, webrpcVer, runtime.GOOS, runtime.GOARCH))
-	if err := os.MkdirAll(filepath.Join(e.runDir, "raw"), 0o755); err != nil {
-		return err
+	now := time.Now().UTC()
+	sha := sh("git", "rev-parse", "--short=7", "HEAD")
+	if sha == "" {
+		sha = "nogit"
 	}
-	if err := os.MkdirAll(filepath.Join(e.runDir, "logs"), 0o755); err != nil {
-		return err
+	if sh("git", "status", "--porcelain") != "" {
+		sha += "-dirty"
 	}
-	log.Printf("results: %s (pinning: %v)", e.runDir, e.pinned)
+	e.runDir = filepath.Join(e.o.out, fmt.Sprintf("%s-%s-%s-%s-%s",
+		now.Format("2006-01-02T150405Z"), sha, webrpcVer, runtime.GOOS, runtime.GOARCH))
+	for _, d := range []string{"raw", "logs"} {
+		if err := os.MkdirAll(filepath.Join(e.runDir, d), 0o755); err != nil {
+			return err
+		}
+	}
+	fmt.Println(e.runDir)
+	log.Printf("results: %s (pinning: %v, seed: %d, transport order: %v)", e.runDir, e.pinned, e.o.seed, transports)
 
 	cpu := cpuModel()
-	if err := e.writeMeta(webrpcVer, cpu, skipped, contenders); err != nil {
+	if err := e.writeMeta(webrpcVer, cpu, skipped, contenders, transports, now); err != nil {
 		return err
 	}
 
-	// Backend and Envoy live for the whole run.
-	needBackend := false
+	// Backend and Envoy live for the whole run; their readiness is a real call per transport.
 	for _, c := range contenders {
-		if c == "grpc-web" {
-			needBackend = true
+		if c != "grpc-web" {
+			continue
 		}
-	}
-	if needBackend {
-		if err := e.start("grpc", "bin/grpc", "-addr", grpcBackendAddr); err != nil {
-			return err
-		}
-		if err := waitTCP(grpcBackendAddr); err != nil {
-			return err
-		}
-		if err := e.startEnvoy(); err != nil {
-			return err
-		}
-		for _, a := range []string{envoyHTTP1Addr, envoyH2TLSAddr} {
-			if err := waitTCP(a); err != nil {
-				return fmt.Errorf("envoy: %w (see %s/logs/envoy.log)", err, e.runDir)
-			}
-		}
-	}
-
-	rates := map[string]int{}
-	var results []summary.Result
-	for _, tp := range transports {
-		res, rate, err := e.runTransport(tp, contenders)
+		p, err := e.start("grpc", "bin/grpc", "-addr", grpcBackendAddr)
 		if err != nil {
 			return err
 		}
-		rates[tp] = rate
-		results = append(results, res...)
+		e.globals = append(e.globals, p)
+		p, err = e.startEnvoy()
+		if err != nil {
+			return err
+		}
+		e.globals = append(e.globals, p)
+	}
+
+	// Phase 1: max throughput per transport. The latency rate needs all of it, so servers restart for phase 2.
+	for _, tp := range transports {
+		err := e.withServers(tp, contenders, func(s *session) error {
+			log.Printf("== %s max: warmup %s", tp, e.o.warmup)
+			for _, c := range contenders {
+				if _, err := s.round(c, "max", e.o.warmup, 0); err != nil {
+					return err
+				}
+			}
+			for r := 1; r <= e.o.rounds; r++ {
+				for _, c := range shuffled(e.rng, contenders) {
+					log.Printf("%s max round %d/%d %s", tp, r, e.o.rounds, c)
+					res, err := s.round(c, "max", e.o.duration, 0)
+					if err != nil {
+						return err
+					}
+					res.Round = r
+					e.recordMax(tp, c, res)
+					if err := e.save("max", tp, r, res); err != nil {
+						return err
+					}
+				}
+			}
+			for _, c := range contenders {
+				sz, err := s.round(c, "size", 0, 0)
+				if err != nil {
+					return err
+				}
+				k := e.cell(tp, c)
+				k.reqBytes, k.respBytes, k.gzipB = sz.ReqBytes, sz.RespBytes, sz.GzipBytes
+				if err := e.save("size", tp, 1, sz); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	medians := map[string][]float64{}
+	for _, tp := range transports {
+		for _, c := range contenders {
+			medians[tp] = append(medians[tp], summary.Median(e.cell(tp, c).maxRPS))
+		}
+	}
+	rate := summary.CommonRate(medians)
+	log.Printf("latency rate = %d req/s (50%% of the lowest median max across all contenders and transports)", rate)
+
+	// Phase 2: open-loop latency at the one common rate.
+	for _, tp := range transports {
+		err := e.withServers(tp, contenders, func(s *session) error {
+			log.Printf("== %s rate %d: warmup %s", tp, rate, e.o.warmup)
+			for _, c := range contenders {
+				if _, err := s.round(c, "max", e.o.warmup, 0); err != nil {
+					return err
+				}
+			}
+			for r := 1; r <= e.o.rounds; r++ {
+				for _, c := range shuffled(e.rng, contenders) {
+					log.Printf("%s rate round %d/%d %s", tp, r, e.o.rounds, c)
+					res, err := s.round(c, "rate", e.o.duration, rate)
+					if err != nil {
+						return err
+					}
+					res.Round = r
+					e.recordRate(tp, c, res)
+					if err := e.save("rate", tp, r, res); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
 	}
 
 	s := summary.Summary{
-		Date: date, Machine: cpu, Arch: runtime.GOOS + "/" + runtime.GOARCH,
-		Rounds: e.o.rounds, DurationS: e.o.duration.Seconds(), Conns: e.o.conns,
-		Rate: rates, Skipped: skipped, Results: results,
+		Date: now.Format("2006-01-02"), Machine: cpu, Arch: runtime.GOOS + "/" + runtime.GOARCH,
+		Rounds: e.o.rounds, DurationS: e.o.duration.Seconds(), Concurrency: e.o.concurrency,
+		Rate: rate, Seed: e.o.seed, Skipped: skipped, Results: e.results(transports, contenders),
 	}
 	s.Charts = buildCharts(s)
 	b, _ := json.MarshalIndent(s, "", "  ")
 	if err := os.WriteFile(filepath.Join(e.runDir, "summary.json"), b, 0o644); err != nil {
 		return err
 	}
-	for _, r := range results {
-		for name, st := range map[string]summary.Stat{"max_rps": r.MaxRPS, "p99_ms": r.P99ms} {
+	for _, r := range s.Results {
+		for name, st := range map[string]summary.Stat{"e2e_rps": r.E2ERPS, "p99_ms": r.P99ms} {
 			if st.Flagged {
-				log.Printf("WARNING: spread %.0f%% on %s %s %s", st.Spread*100, r.Contender, r.Transport, name)
+				log.Printf("WARNING: flagged %s %s %s (spread %.0f%%)", r.Contender, r.Transport, name, st.Spread*100)
 			}
+		}
+		for _, why := range r.FlagReasons {
+			log.Printf("WARNING: %s %s: %s", r.Contender, r.Transport, why)
 		}
 	}
 	log.Printf("done: %s", filepath.Join(e.runDir, "summary.json"))
 	return nil
+}
+
+func (e *env) cell(tp, c string) *cell {
+	k := tp + "|" + c
+	if e.cells[k] == nil {
+		e.cells[k] = &cell{}
+	}
+	return e.cells[k]
+}
+
+func cores(cpuS, durS float64) float64 {
+	if durS <= 0 {
+		return 0
+	}
+	return cpuS / durS
+}
+
+func (e *env) flag(k *cell, r loadgen.Result) bool {
+	if len(r.Flags) == 0 {
+		return false
+	}
+	k.flaggedRounds++
+	for _, f := range r.Flags {
+		k.reasons = append(k.reasons, fmt.Sprintf("%s round %d: %s", r.Mode, r.Round, f))
+	}
+	return true
+}
+
+func (e *env) recordMax(tp, c string, r loadgen.Result) {
+	k := e.cell(tp, c)
+	k.maxRPS = append(k.maxRPS, r.RPS)
+	k.maxLG = append(k.maxLG, cores(r.LoadgenCPUs, r.DurationS))
+	k.maxSrv = append(k.maxSrv, cores(r.ServerCPUs, r.DurationS))
+	k.errors += r.Errors
+	if e.flag(k, r) {
+		k.maxFlagged = true
+	}
+}
+
+func (e *env) recordRate(tp, c string, r loadgen.Result) {
+	k := e.cell(tp, c)
+	k.p50 = append(k.p50, r.P50ms)
+	k.p90 = append(k.p90, r.P90ms)
+	k.p99 = append(k.p99, r.P99ms)
+	k.achieved = append(k.achieved, r.AchievedRPS)
+	k.lag = append(k.lag, r.SendLagP99ms)
+	k.rateLG = append(k.rateLG, cores(r.LoadgenCPUs, r.DurationS))
+	k.rateSrv = append(k.rateSrv, cores(r.ServerCPUs, r.DurationS))
+	k.errors += r.Errors
+	if e.flag(k, r) {
+		k.rateFlagged = true
+	}
+}
+
+func (e *env) results(transports, contenders []string) []summary.Result {
+	var out []summary.Result
+	for _, tp := range []string{loadgen.HTTP1, loadgen.H2TLS} {
+		if !contains(transports, tp) {
+			continue
+		}
+		for _, c := range contenders {
+			k := e.cell(tp, c)
+			rate := func(v []float64) summary.Stat {
+				st := summary.NewStat(v)
+				st.Flagged = st.Flagged || k.rateFlagged
+				return st
+			}
+			e2e := summary.NewStat(k.maxRPS)
+			e2e.Flagged = e2e.Flagged || k.maxFlagged
+			out = append(out, summary.Result{
+				Contender: c, Transport: tp, E2ERPS: e2e,
+				P50ms: rate(k.p50), P90ms: rate(k.p90), P99ms: rate(k.p99),
+				AchievedRPS: rate(k.achieved), SendLagP99ms: rate(k.lag),
+				MaxLoadgenCores: summary.Median(k.maxLG), MaxServerCores: summary.Median(k.maxSrv),
+				RateLoadgenCores: summary.Median(k.rateLG), RateServerCores: summary.Median(k.rateSrv),
+				Errors: k.errors, FlaggedRounds: k.flaggedRounds, FlagReasons: k.reasons,
+				ReqBytes: k.reqBytes, RespBytes: k.respBytes, GzipBytes: k.gzipB,
+			})
+		}
+	}
+	return out
+}
+
+func contains(xs []string, x string) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *env) save(phase, tp string, round int, r loadgen.Result) error {
+	r.Phase, r.Round = phase, round
+	b, _ := json.Marshal(r)
+	f := e.rawFiles[phase+tp]
+	if f == nil {
+		var err error
+		f, err = os.Create(filepath.Join(e.runDir, "raw", phase+"-"+tp+".jsonl"))
+		if err != nil {
+			return err
+		}
+		e.rawFiles[phase+tp] = f
+	}
+	_, err := fmt.Fprintf(f, "%s\n", b)
+	return err
 }
 
 // serverOf names the binary that answers contender c; Connect and Twirp contenders share one server each.
@@ -230,151 +487,165 @@ func serverOf(c string) string {
 	return c
 }
 
-// addr is where loadgen dials contender c; addrs maps each started server to its address.
-func (e *env) addr(c, tp string, addrs map[string]string) string {
-	if c == "grpc-web" {
-		if tp == loadgen.H2TLS {
-			return envoyH2TLSAddr
-		}
-		return envoyHTTP1Addr
-	}
-	return addrs[serverOf(c)]
+// session is the set of servers running for one transport.
+type session struct {
+	e     *env
+	tp    string
+	addrs map[string]string // server name -> address
+	procs map[string]*proc  // server name -> process
 }
 
-func (e *env) runTransport(tp string, contenders []string) ([]summary.Result, int, error) {
+func (e *env) withServers(tp string, contenders []string, fn func(*session) error) error {
 	log.Printf("== transport %s: starting servers", tp)
-	addrs := map[string]string{}
-	var servers []*exec.Cmd
+	s := &session{e: e, tp: tp, addrs: map[string]string{}, procs: map[string]*proc{}}
+	defer func() {
+		for _, p := range s.procs {
+			p.kill()
+		}
+	}()
 	for _, c := range contenders {
 		if c == "grpc-web" {
 			continue
 		}
-		s := serverOf(c)
-		if _, ok := addrs[s]; ok {
+		srv := serverOf(c)
+		if _, ok := s.addrs[srv]; ok {
 			continue
 		}
-		a := "127.0.0.1:" + strconv.Itoa(basePort+len(addrs))
-		addrs[s] = a
-		if err := e.start(s+"-"+tp, "bin/"+s, "-addr", a, "-transport", tp); err != nil {
-			return nil, 0, err
-		}
-		servers = append(servers, e.procs[len(e.procs)-1])
-		if err := waitTCP(a); err != nil {
-			return nil, 0, fmt.Errorf("%s: %w (see %s/logs)", s, err, e.runDir)
-		}
-	}
-	defer func() {
-		for _, p := range servers {
-			syscall.Kill(-p.Process.Pid, syscall.SIGKILL)
-			p.Wait()
-		}
-		e.procs = e.procs[:len(e.procs)-len(servers)]
-	}()
-
-	lg := func(c string, mode string, d time.Duration, rate int) (loadgen.Result, error) {
-		args := []string{"-target", c, "-transport", tp, "-mode", mode, "-addr", e.addr(c, tp, addrs),
-			"-duration", d.String(), "-conns", strconv.Itoa(e.o.conns)}
-		if rate > 0 {
-			args = append(args, "-rate", strconv.Itoa(rate))
-		}
-		name, full := "bin/loadgen", args
-		if e.pinned {
-			name, full = "taskset", append([]string{"-c", "2,3", "bin/loadgen"}, args...)
-		}
-		cmd := exec.CommandContext(e.ctx, name, full...)
-		var stderr strings.Builder
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		var r loadgen.Result
-		if jerr := json.Unmarshal(out, &r); jerr != nil && err == nil {
-			err = fmt.Errorf("bad loadgen output %q: %v", out, jerr)
-		}
+		a := "127.0.0.1:" + strconv.Itoa(basePort+len(s.addrs))
+		p, err := e.start(srv+"-"+tp, "bin/"+srv, "-addr", a, "-transport", tp)
 		if err != nil {
-			return r, fmt.Errorf("loadgen %s %s %s failed: %v %s", c, tp, mode, err, stderr.String())
+			return err
 		}
-		return r, nil
+		s.addrs[srv], s.procs[srv] = a, p
 	}
-	save := func(phase string, round int, r loadgen.Result) error {
-		r.Phase, r.Round = phase, round
-		b, _ := json.Marshal(r)
-		f := e.rawFiles[phase+tp]
-		if f == nil {
-			var err error
-			f, err = os.Create(filepath.Join(e.runDir, "raw", phase+"-"+tp+".jsonl"))
-			if err != nil {
-				return err
-			}
-			e.rawFiles[phase+tp] = f
-		}
-		_, err := fmt.Fprintf(f, "%s\n", b)
+	if err := s.ready(contenders); err != nil {
 		return err
 	}
-
-	log.Printf("warmup %s", e.o.warmup)
-	for _, c := range contenders {
-		if _, err := lg(c, "max", e.o.warmup, 0); err != nil {
-			return nil, 0, err
-		}
-	}
-
-	maxRPS := map[string][]float64{}
-	for r := 1; r <= e.o.rounds; r++ {
-		for _, c := range contenders {
-			log.Printf("%s max round %d/%d %s", tp, r, e.o.rounds, c)
-			res, err := lg(c, "max", e.o.duration, 0)
-			if err != nil {
-				return nil, 0, err
-			}
-			maxRPS[c] = append(maxRPS[c], res.RPS)
-			if err := save("max", r, res); err != nil {
-				return nil, 0, err
-			}
-		}
-	}
-	var medians []float64
-	for _, c := range contenders {
-		medians = append(medians, summary.Median(maxRPS[c]))
-	}
-	rate := summary.RateFor(medians)
-	log.Printf("%s rate = %d req/s (50%% of lowest median max)", tp, rate)
-
-	p50, p90, p99 := map[string][]float64{}, map[string][]float64{}, map[string][]float64{}
-	for r := 1; r <= e.o.rounds; r++ {
-		for _, c := range contenders {
-			log.Printf("%s rate round %d/%d %s", tp, r, e.o.rounds, c)
-			res, err := lg(c, "rate", e.o.duration, rate)
-			if err != nil {
-				return nil, 0, err
-			}
-			p50[c] = append(p50[c], res.P50ms)
-			p90[c] = append(p90[c], res.P90ms)
-			p99[c] = append(p99[c], res.P99ms)
-			if err := save("rate", r, res); err != nil {
-				return nil, 0, err
-			}
-		}
-	}
-
-	var out []summary.Result
-	for _, c := range contenders {
-		sz, err := lg(c, "size", 0, 0)
-		if err != nil {
-			return nil, 0, err
-		}
-		if err := save("size", 1, sz); err != nil {
-			return nil, 0, err
-		}
-		out = append(out, summary.Result{
-			Contender: c, Transport: tp,
-			MaxRPS: summary.NewStat(maxRPS[c]), P50ms: summary.NewStat(p50[c]),
-			P90ms: summary.NewStat(p90[c]), P99ms: summary.NewStat(p99[c]),
-			ReqBytes: sz.ReqBytes, RespBytes: sz.RespBytes, GzipBytes: sz.GzipBytes,
-		})
-	}
-	return out, rate, nil
+	return fn(s)
 }
 
-func (e *env) start(name, bin string, args ...string) error {
+func (s *session) addr(c string) string {
+	if c == "grpc-web" {
+		if s.tp == loadgen.H2TLS {
+			return envoyH2TLSAddr
+		}
+		return envoyHTTP1Addr
+	}
+	return s.addrs[serverOf(c)]
+}
+
+// pids are the server processes that answer contender c.
+func (s *session) pids(c string) []int {
+	if c == "grpc-web" {
+		var pids []int
+		for _, p := range s.e.globals {
+			pids = append(pids, p.cmd.Process.Pid)
+		}
+		return pids
+	}
+	return []int{s.procs[serverOf(c)].cmd.Process.Pid}
+}
+
+// dead names the first server process that has exited, or "".
+func (s *session) dead() string {
+	for _, p := range s.e.globals {
+		if p.exited() {
+			return p.name
+		}
+	}
+	for _, p := range s.procs {
+		if p.exited() {
+			return p.name
+		}
+	}
+	return ""
+}
+
+// ready waits until a real fixture call succeeds for every contender, or a server dies, or the timeout hits.
+func (s *session) ready(contenders []string) error {
+	for _, c := range contenders {
+		deadline := time.Now().Add(readyTimeout)
+		for {
+			if s.e.ctx.Err() != nil {
+				return s.e.ctx.Err()
+			}
+			if d := s.dead(); d != "" {
+				return fmt.Errorf("%s exited during startup (see %s/logs/%s.log)", d, s.e.runDir, d)
+			}
+			_, err := s.once(c, "size", 0, 0)
+			if err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("%s %s not ready after %s: %v (see %s/logs)", c, s.tp, readyTimeout, err, s.e.runDir)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	return nil
+}
+
+// once runs loadgen one time and adds the CPU time of loadgen and of the servers that answered.
+func (s *session) once(c, mode string, d time.Duration, rate int) (loadgen.Result, error) {
+	e := s.e
+	args := []string{"-target", c, "-transport", s.tp, "-mode", mode, "-addr", s.addr(c),
+		"-duration", d.String(), "-concurrency", strconv.Itoa(e.o.concurrency)}
+	if rate > 0 {
+		args = append(args, "-rate", strconv.Itoa(rate))
+	}
+	name, full := "bin/loadgen", args
+	env := os.Environ()
+	if e.pinned {
+		name, full = "taskset", append([]string{"-c", "2,3", "bin/loadgen"}, args...)
+		// Go would otherwise size itself to all cores; the pinned loadgen has two.
+		env = append(env, "GOMAXPROCS=2")
+	}
+	cmd := exec.CommandContext(e.ctx, name, full...)
+	cmd.Env = env
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	pids := s.pids(c)
+	before := serverCPU(pids)
+	out, err := cmd.Output()
+	srvCPU := serverCPU(pids) - before
+	var r loadgen.Result
+	if jerr := json.Unmarshal(out, &r); jerr != nil && err == nil {
+		err = fmt.Errorf("bad loadgen output %q: %v", out, jerr)
+	}
+	if cmd.ProcessState != nil {
+		r.LoadgenCPUs = (cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()).Seconds()
+	}
+	r.ServerCPUs = srvCPU
+	if err != nil {
+		return r, fmt.Errorf("loadgen %s %s %s failed: %v %s", c, s.tp, mode, err, stderr.String())
+	}
+	return r, nil
+}
+
+// round runs one measurement and retries it once if the error rate exceeds the budget.
+func (s *session) round(c, mode string, d time.Duration, rate int) (loadgen.Result, error) {
+	var r loadgen.Result
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		r, err = s.once(c, mode, d, rate)
+		r.Retries = attempt
+		if err == nil && (mode == "size" || loadgen.ErrorRate(r) <= loadgen.ErrorBudget) {
+			return r, nil
+		}
+		if s.e.ctx.Err() != nil {
+			return r, s.e.ctx.Err()
+		}
+		log.Printf("%s %s %s attempt %d failed: %d errors of %d, err=%v first=%q", c, s.tp, mode, attempt+1,
+			r.Errors, r.Requests+r.Errors, err, r.FirstErr)
+	}
+	if err != nil {
+		return r, err
+	}
+	return r, fmt.Errorf("%s %s %s: error rate %.3f%% exceeds %.1f%% after a retry, first: %s",
+		c, s.tp, mode, loadgen.ErrorRate(r)*100, loadgen.ErrorBudget*100, r.FirstErr)
+}
+
+func (e *env) start(name, bin string, args ...string) (*proc, error) {
 	env := os.Environ()
 	full := append([]string{bin}, args...)
 	if e.pinned {
@@ -384,7 +655,7 @@ func (e *env) start(name, bin string, args ...string) error {
 	return e.spawn(name, full, env)
 }
 
-func (e *env) startEnvoy() error {
+func (e *env) startEnvoy() (*proc, error) {
 	args := []string{e.envoy, "-c", "envoy/envoy.yaml", "--concurrency", "2", "--log-level", "warn"}
 	if e.pinned {
 		args = append([]string{"taskset", "-c", "0,1"}, args...)
@@ -392,31 +663,65 @@ func (e *env) startEnvoy() error {
 	return e.spawn("envoy", args, os.Environ())
 }
 
-func (e *env) spawn(name string, args, env []string) error {
+func (e *env) spawn(name string, args, env []string) (*proc, error) {
 	logf, err := os.Create(filepath.Join(e.runDir, "logs", name+".log"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env, cmd.Stdout, cmd.Stderr = env, logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start %s: %w", name, err)
+		return nil, fmt.Errorf("start %s: %w", name, err)
 	}
-	e.procs = append(e.procs, cmd)
-	return nil
+	p := &proc{name: name, cmd: cmd, done: make(chan struct{})}
+	go func() {
+		cmd.Wait()
+		logf.Close()
+		close(p.done)
+	}()
+	return p, nil
 }
 
-func waitTCP(addr string) error {
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		if c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond); err == nil {
-			c.Close()
-			return nil
-		}
-		time.Sleep(100 * time.Millisecond)
+// serverCPU is the total CPU seconds (user + system, all threads) the processes have used so far.
+func serverCPU(pids []int) float64 {
+	var total float64
+	for _, pid := range pids {
+		total += procCPU(pid)
 	}
-	return fmt.Errorf("%s not ready after 20s", addr)
+	return total
+}
+
+func procCPU(pid int) float64 {
+	if runtime.GOOS == "linux" {
+		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil {
+			return 0
+		}
+		// comm may contain spaces; fields after the closing paren start at "state".
+		s := string(b)
+		f := strings.Fields(s[strings.LastIndexByte(s, ')')+1:])
+		if len(f) < 13 {
+			return 0
+		}
+		ut, _ := strconv.ParseFloat(f[11], 64)
+		st, _ := strconv.ParseFloat(f[12], 64)
+		return (ut + st) / 100 // CLK_TCK is 100 on Linux
+	}
+	return parseCPUTime(sh("ps", "-o", "cputime=", "-p", strconv.Itoa(pid)))
+}
+
+// parseCPUTime reads ps's [[H:]M:]S[.cc] format.
+func parseCPUTime(s string) float64 {
+	var total float64
+	for _, part := range strings.Split(strings.TrimSpace(s), ":") {
+		v, err := strconv.ParseFloat(part, 64)
+		if err != nil {
+			return 0
+		}
+		total = total*60 + v
+	}
+	return total
 }
 
 func cpuModel() string {
@@ -440,7 +745,7 @@ func cpuModel() string {
 	return "unknown"
 }
 
-func (e *env) writeMeta(webrpcVer, cpu string, skipped, contenders []string) error {
+func (e *env) writeMeta(webrpcVer, cpu string, skipped, contenders, transports []string, started time.Time) error {
 	osName := sh("uname", "-sr")
 	if runtime.GOOS == "darwin" {
 		osName = "macOS " + sh("sw_vers", "-productVersion") + " (" + sh("uname", "-sr") + ")"
@@ -475,8 +780,9 @@ func (e *env) writeMeta(webrpcVer, cpu string, skipped, contenders []string) err
 		"webrpc_gen_version": webrpcVer, "dependencies": deps, "git_sha": sha,
 		"pinning": e.pinned, "skipped": skipped, "contenders": contenders,
 		"rounds": e.o.rounds, "duration_s": e.o.duration.Seconds(),
-		"warmup_s": e.o.warmup.Seconds(), "conns": e.o.conns, "quick": e.o.quick,
-		"started": time.Now().UTC().Format(time.RFC3339),
+		"warmup_s": e.o.warmup.Seconds(), "concurrency": e.o.concurrency, "quick": e.o.quick,
+		"seed": e.o.seed, "transport_order": transports,
+		"started": started.Format(time.RFC3339),
 	}
 	if !e.pinned {
 		meta["pinning_note"] = "no taskset (or not Linux): servers and loadgen share all cores"

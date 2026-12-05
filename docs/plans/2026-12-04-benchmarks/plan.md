@@ -261,13 +261,20 @@ results/     <YYYY-MM-DD>-<webrpc-version>/ raw + meta.json + summary.json
 - Two jobs: `ubuntu-24.04` (x86_64) and `ubuntu-24.04-arm` (arm64). Both are published, labeled by arch.
 - Pinning on 4 vCPU (`taskset`): server on cores 0–1 (`GOMAXPROCS=2`), loadgen on cores 2–3.
   Envoy shares the server's cores 0–1, like a sidecar sharing a pod's CPU.
-- Latency runs are open-loop at a fixed rate, to avoid coordinated omission.
-  Rate = 50% of the lowest max RPS across contenders, so nobody is saturated.
+- Latency runs are open-loop at a fixed rate, to avoid coordinated omission. Every call is dispatched
+  on its own at its intended time. A round is flagged if it reaches under 97% of the target rate or its
+  send lag p99 exceeds 1 ms.
+  One rate for all: 50% of the lowest median max RPS across all contenders and both transports,
+  so nobody is saturated. The rate and concurrency are printed in every latency chart.
+- Throughput is end to end (Go client + server, N concurrent calls), not server-only. The loadgen runs
+  with `GOMAXPROCS=2` on its two pinned CPUs, and loadgen and server CPU time are recorded per round.
 - Each measurement: 10 s warmup, then 10 rounds × 10 s. Rounds are interleaved round-robin
   across contenders, so a noisy minute hits everyone. Report the median and the min–max spread.
 - A result with spread above 15% is flagged in `summary.json`, not hidden.
-- Connection count is fixed and the same for every contender. HTTP/2 multiplexes over it;
-  HTTP/1.1 uses one request per connection at a time.
+- Concurrency (`-concurrency`, default 64) is the same for every contender. On HTTP/2 all workers share
+  one connection and one `http.Transport`, as a browser does. On HTTP/1.1 each concurrent call has its own connection.
+- Contender order is shuffled per round and transport order per run, from a recorded seed.
+- A failed request is counted. A round over 0.1% errors is retried once, then fails the run.
 - Sonic is tuned for amd64; its arm64 path may be slower. The x86_64 and arm64 results show the gap
   instead of hiding it. Verify sonic's current arm64 support in step 6 and note it in the README.
 - `meta.json` records runner image, CPU model (`lscpu`), cores, kernel, Go version, Envoy version,

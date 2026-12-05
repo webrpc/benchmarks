@@ -1,5 +1,8 @@
 # gRPC-Web front for servers/grpc. Run from the repo root: envoy -c envoy/envoy.yaml --concurrency 2
-# Ports: 18080 HTTP/1.1 cleartext, 18443 HTTP/2 + TLS 1.3, upstream h2c on 19090. No admin interface.
+# Ports: 18080 HTTP/1.1 cleartext, 18443 HTTP/2 + TLS 1.3, upstream h2c on 19090,
+# admin on 127.0.0.1:19901 (loopback only, for stats and debugging).
+admin:
+  address: { socket_address: { address: 127.0.0.1, port_value: 19901 } }
 static_resources:
   listeners:
     - name: http1

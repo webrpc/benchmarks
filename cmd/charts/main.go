@@ -24,12 +24,13 @@ const (
 	barH     = 14
 	topPad   = 64
 	footerH  = 34
+	noteH    = 16
 	styleCSS = `
 .bg{fill:#f6f7f9}.title{fill:#1f2328;font:600 17px system-ui,sans-serif}
 .sub,.foot{fill:#59636e;font:12px system-ui,sans-serif}
 .lbl{fill:#1f2328;font:12px system-ui,sans-serif}.lbl.own{font-weight:700}
 .amt{fill:#1f2328;font:12px ui-monospace,monospace}
-.bar{fill:#8b95a1}.bar.own{fill:#6639ba}
+.bar{fill:#8b95a1}.bar.own{fill:#6639ba}.hatch{stroke:#fff;stroke-width:2.5;opacity:.6}
 .wh{stroke:#1f2328;stroke-width:1.5;opacity:.75}.grid{stroke:#d0d7de;stroke-width:1}
 @media (prefers-color-scheme:dark){
 .bg{fill:#171a1f}.title,.lbl,.amt{fill:#e6e9ed}.sub,.foot{fill:#a0a9b4}
@@ -43,8 +44,20 @@ func slug(s string) string {
 	return strings.Trim(slugRe.ReplaceAllString(strings.ToLower(s), "-"), "-")
 }
 
+const flagNote = "hatched bar, \u00b1: flagged (spread >15%, missed pacing, or extra connections), read with caution"
+
 func render(c summary.Chart, footer string) string {
-	h := topPad + len(c.Bars)*rowH + footerH
+	if c.Footer != "" {
+		footer = c.Footer
+	}
+	notes := append([]string(nil), c.Notes...)
+	for _, b := range c.Bars {
+		if b.Flagged {
+			notes = append(notes, flagNote)
+			break
+		}
+	}
+	h := topPad + len(c.Bars)*rowH + footerH + len(notes)*noteH
 	scale := 100.0
 	for _, b := range c.Bars {
 		scale = max(scale, b.Hi, b.Value)
@@ -53,6 +66,7 @@ func render(c summary.Chart, footer string) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" role="img" aria-label="%s">`, width, h, width, h, html.EscapeString(c.Title))
 	fmt.Fprintf(&sb, "<style>%s</style>", styleCSS)
+	sb.WriteString(`<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="hatch" x1="0" y1="0" x2="0" y2="6"/></pattern></defs>`)
 	fmt.Fprintf(&sb, `<rect class="bg" width="%d" height="%d" rx="8"/>`, width, h)
 	fmt.Fprintf(&sb, `<text class="title" x="20" y="28">%s</text>`, html.EscapeString(c.Title))
 	fmt.Fprintf(&sb, `<text class="sub" x="20" y="47">%s</text>`, html.EscapeString(c.Sub))
@@ -65,8 +79,14 @@ func render(c summary.Chart, footer string) string {
 		}
 		fmt.Fprintf(&sb, `<text class="lbl%s" x="%d" y="%.1f" text-anchor="end">%s</text>`, cls, labelW, cy+4, html.EscapeString(b.Label))
 		w := max(2, x(b.Value)-barX)
-		fmt.Fprintf(&sb, `<path class="bar%s" d="M%d %.1f h%.1f a4 4 0 0 1 4 4 v%d a4 4 0 0 1 -4 4 h-%.1f z"><title>%s: %s</title></path>`,
-			cls, barX, cy-barH/2, max(0, w-4), barH-8, max(0, w-4), html.EscapeString(b.Label), html.EscapeString(b.Amount))
+		fmt.Fprintf(&sb, `<path class="bar%s" d="M%d %.1f h%.1f a4 4 0 0 1 4 4 v%d a4 4 0 0 1 -4 4 h-%.1f z"><title>%s: %s%s</title></path>`,
+			cls, barX, cy-barH/2, max(0, w-4), barH-8, max(0, w-4), html.EscapeString(b.Label), html.EscapeString(b.Amount), map[bool]string{true: " (flagged)"}[b.Flagged])
+		amount := b.Amount
+		if b.Flagged {
+			fmt.Fprintf(&sb, `<path fill="url(#hatch)" d="M%d %.1f h%.1f a4 4 0 0 1 4 4 v%d a4 4 0 0 1 -4 4 h-%.1f z"/>`,
+				barX, cy-barH/2, max(0, w-4), barH-8, max(0, w-4))
+			amount = "\u00b1 " + amount
+		}
 		end := x(b.Value)
 		if b.Hi > 0 {
 			lo, hi := x(b.Lo), x(b.Hi)
@@ -74,7 +94,10 @@ func render(c summary.Chart, footer string) string {
 				lo, cy-4, cy+4, hi, cy-4, cy+4, lo, cy, hi)
 			end = max(end, hi)
 		}
-		fmt.Fprintf(&sb, `<text class="amt" x="%.1f" y="%.1f">%s</text>`, end+8, cy+4, html.EscapeString(b.Amount))
+		fmt.Fprintf(&sb, `<text class="amt" x="%.1f" y="%.1f">%s</text>`, end+8, cy+4, html.EscapeString(amount))
+	}
+	for i, n := range notes {
+		fmt.Fprintf(&sb, `<text class="foot" x="20" y="%d">%s</text>`, h-12-(len(notes)-i)*noteH, html.EscapeString(n))
 	}
 	fmt.Fprintf(&sb, `<text class="foot" x="20" y="%d">%s</text>`, h-12, html.EscapeString(footer))
 	sb.WriteString(`</svg>`)

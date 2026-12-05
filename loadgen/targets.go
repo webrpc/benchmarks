@@ -88,7 +88,7 @@ var targets = map[string]factory{
 			return checkLen(len(resp.Tweets), nil)
 		}
 	},
-	"grpc-web":        grpcWeb(),
+	"grpc-web":        grpcWeb(connecthttp.WithCompressors()),
 	"connect-grpcweb": grpcWeb(connecthttp.WithCompressors()),
 	"connect-json":    connectTarget(connecthttp.WithProtoJSON(), connecthttp.WithCompressors()),
 	"connect-proto":   connectTarget(connecthttp.WithCompressors()),
@@ -100,7 +100,8 @@ var targets = map[string]factory{
 	},
 }
 
-// grpcWeb is shared by grpc-web (Envoy) and connect-grpcweb (native): same client, different server.
+// grpcWeb is shared by grpc-web (Envoy) and connect-grpcweb (native): same client and the same
+// (no) compressor options, different server.
 func grpcWeb(opts ...connecthttp.Option) factory {
 	return func(base string, hc *http.Client) Call {
 		client := connect.NewClient(connecthttp.NewTransport(hc, base, append([]connecthttp.Option{connecthttp.WithGRPCWeb()}, opts...)...))

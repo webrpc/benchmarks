@@ -6,7 +6,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,18 +83,20 @@ func TestAllTargets(t *testing.T) {
 				go serve.Serve(srv, ln, tp, cert, key)
 				t.Cleanup(func() { srv.Close() })
 				cfg := loadgen.Config{Target: name, Transport: tp, Addr: ln.Addr().String(),
-					Duration: 500 * time.Millisecond, Conns: 4, Cert: cert}
+					Duration: 500 * time.Millisecond, Concurrency: 4, Cert: cert}
 
 				cfg.Mode = "max"
 				r, err := loadgen.Run(cfg)
 				if err != nil || r.Requests == 0 || r.RPS <= 0 {
 					t.Fatalf("max: %+v %v", r, err)
 				}
+				checkConnections(t, tp, r)
 				cfg.Mode, cfg.Rate = "rate", 200
 				r, err = loadgen.Run(cfg)
-				if err != nil || r.Requests < 50 || r.P99ms <= 0 {
+				if err != nil || r.Requests < 50 || r.P99ms <= 0 || r.AchievedRPS <= 0 {
 					t.Fatalf("rate: %+v %v", r, err)
 				}
+				checkConnections(t, tp, r)
 				cfg.Mode = "size"
 				r, err = loadgen.Run(cfg)
 				if err != nil || r.RespBytes == 0 || r.GzipBytes == 0 || r.GzipBytes >= r.RespBytes || r.ReqBytes == 0 {
@@ -103,8 +108,154 @@ func TestAllTargets(t *testing.T) {
 	}
 }
 
+// h2tls multiplexes every call over one connection; http1 uses at most one connection per call.
+func checkConnections(t *testing.T, tp string, r loadgen.Result) {
+	t.Helper()
+	switch {
+	case tp == loadgen.H2TLS && r.Connections != 1:
+		t.Fatalf("h2tls dialed %d connections, want 1", r.Connections)
+	case tp == loadgen.HTTP1 && (r.Connections < 1 || r.Connections > int64(r.Concurrency)):
+		t.Fatalf("http1 dialed %d connections, want 1..%d", r.Connections, r.Concurrency)
+	}
+}
+
+func slow(d time.Duration, h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(d)
+		h.ServeHTTP(w, r)
+	})
+}
+
+// The clock stops at Duration: with 150 ms calls and one worker only completions before 400 ms count.
+func TestMaxModeStopsClockAtDuration(t *testing.T) {
+	srv := httptest.NewServer(slow(150*time.Millisecond, rest.Handler()))
+	t.Cleanup(srv.Close)
+	cfg := loadgen.Config{Target: "rest", Transport: loadgen.HTTP1, Addr: srv.Listener.Addr().String(),
+		Mode: "max", Duration: 400 * time.Millisecond, Concurrency: 1}
+	r, err := loadgen.Run(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Requests != 2 || r.Errors != 0 {
+		t.Fatalf("want 2 completions before the cutoff, got %+v", r)
+	}
+	if r.DurationS != 0.4 || r.RPS != 5 {
+		t.Fatalf("rate must be count/duration exactly: %+v", r)
+	}
+}
+
+// A failing request is counted, not fatal; the runner applies the error budget.
+func TestRequestErrorsAreCounted(t *testing.T) {
+	var n atomic.Int64
+	inner := rest.Handler()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) > 20 && n.Load()%10 == 0 { // spare the priming calls
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	cfg := loadgen.Config{Target: "rest", Transport: loadgen.HTTP1, Addr: srv.Listener.Addr().String(),
+		Mode: "max", Duration: 300 * time.Millisecond, Concurrency: 2}
+	r, err := loadgen.Run(cfg)
+	if err != nil {
+		t.Fatalf("request errors must not abort the run: %v", err)
+	}
+	if r.Errors == 0 || r.Requests == 0 || r.FirstErr == "" {
+		t.Fatalf("errors not counted: %+v", r)
+	}
+	if loadgen.ErrorRate(r) <= loadgen.ErrorBudget {
+		t.Fatalf("10%% failures must exceed the %.1f%% budget: %v", loadgen.ErrorBudget*100, loadgen.ErrorRate(r))
+	}
+}
+
+func TestErrorRate(t *testing.T) {
+	if got := loadgen.ErrorRate(loadgen.Result{Requests: 9990, Errors: 10}); got > loadgen.ErrorBudget {
+		t.Fatalf("0.1%% is within budget, got %v", got)
+	}
+	if got := loadgen.ErrorRate(loadgen.Result{Requests: 9980, Errors: 20}); got <= loadgen.ErrorBudget {
+		t.Fatalf("0.2%% is over budget, got %v", got)
+	}
+	if got := loadgen.ErrorRate(loadgen.Result{}); got != 1 {
+		t.Fatalf("a round with no calls is fully failed, got %v", got)
+	}
+}
+
+func TestRoundFlags(t *testing.T) {
+	ok := loadgen.Result{Mode: "rate", Transport: loadgen.H2TLS, Rate: 1000, AchievedRPS: 990, SendLagP99ms: 0.4, Connections: 1}
+	if f := loadgen.Flags(ok); len(f) != 0 {
+		t.Fatalf("clean round flagged: %v", f)
+	}
+	slowRate := ok
+	slowRate.AchievedRPS = 960
+	if f := loadgen.Flags(slowRate); len(f) != 1 {
+		t.Fatalf("achieved 96%% must flag once: %v", f)
+	}
+	lag := ok
+	lag.SendLagP99ms = 1.5
+	if f := loadgen.Flags(lag); len(f) != 1 {
+		t.Fatalf("send lag 1.5 ms must flag once: %v", f)
+	}
+	conns := ok
+	conns.Connections = 3
+	if f := loadgen.Flags(conns); len(f) != 1 {
+		t.Fatalf("h2tls with 3 connections must flag: %v", f)
+	}
+	conns.Transport = loadgen.HTTP1
+	if f := loadgen.Flags(conns); len(f) != 0 {
+		t.Fatalf("http1 may use many connections: %v", f)
+	}
+}
+
+// No call context carries a deadline, so no protocol sends a timeout header.
+func TestNoProtocolDeadlines(t *testing.T) {
+	var seen atomic.Value
+	check := func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			for _, k := range []string{"Connect-Timeout-Ms", "Grpc-Timeout"} {
+				if r.Header.Get(k) != "" {
+					seen.Store(k + " on " + r.URL.Path)
+				}
+			}
+			h.ServeHTTP(w, r)
+		})
+	}
+	for name, h := range map[string]http.Handler{
+		"connect-json": connect.Handler(), "connect-proto": connect.Handler(),
+		"connect-grpcweb": connect.Handler(), "grpc-web": fakeGRPCWeb(), "twirp-proto": twirp.Handler(),
+	} {
+		srv := httptest.NewServer(check(h))
+		cfg := loadgen.Config{Target: name, Transport: loadgen.HTTP1, Addr: srv.Listener.Addr().String(),
+			Mode: "max", Duration: 100 * time.Millisecond, Concurrency: 2}
+		if _, err := loadgen.Run(cfg); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		srv.Close()
+	}
+	if v := seen.Load(); v != nil {
+		t.Fatalf("timeout header sent: %v", v)
+	}
+}
+
+// Size mode refuses compressed responses, because sizes must be identity bodies.
+func TestSizeRejectsContentEncoding(t *testing.T) {
+	for _, h := range []string{"Content-Encoding", "Grpc-Encoding"} {
+		inner := rest.Handler()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(h, "gzip")
+			inner.ServeHTTP(w, r)
+		}))
+		cfg := loadgen.Config{Target: "rest", Transport: loadgen.HTTP1, Addr: srv.Listener.Addr().String(), Mode: "size"}
+		if _, err := loadgen.Run(cfg); err == nil || !strings.Contains(err.Error(), h) {
+			t.Fatalf("%s: want an error naming the header, got %v", h, err)
+		}
+		srv.Close()
+	}
+}
+
 func TestErrorsFailLoudly(t *testing.T) {
-	cfg := loadgen.Config{Target: "rest", Transport: loadgen.HTTP1, Addr: "127.0.0.1:1", Mode: "max", Duration: time.Second, Conns: 1}
+	cfg := loadgen.Config{Target: "rest", Transport: loadgen.HTTP1, Addr: "127.0.0.1:1", Mode: "max", Duration: time.Second, Concurrency: 1}
 	if _, err := loadgen.Run(cfg); err == nil {
 		t.Fatal("want error against a closed port")
 	}
