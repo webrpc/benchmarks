@@ -6,7 +6,7 @@ A small, reproducible benchmark of the ways a web app calls a backend: webrpc, p
 and the two common ways to put gRPC on the web. One service, one mid-sized payload, over
 HTTP/1.1 and HTTP/2 + TLS. Results feed the Benchmarks section on webrpc.io.
 
-The client is a Go loadgen that speaks each protocol exactly as a browser would. No real browser.
+Headline numbers come from a real browser (see "Browser scenario"). A Go loadgen measures server cost.
 
 | Contender | Path |
 |---|---|
@@ -32,6 +32,35 @@ Metrics:
 5. Streaming msgs/s and time to first message (follow-up PR).
 
 We publish every result, including where webrpc loses.
+
+## Browser scenario (primary)
+
+webrpc is web-first, so the headline numbers come from a real browser, not the Go loadgen.
+The Go loadgen numbers stay, relabeled "server cost".
+
+- Browser: headless Chromium via Playwright, same machine. Self-signed cert accepted via
+  `ignoreHTTPSErrors`. Firefox and WebKit later.
+- Clients, each the path a web team would actually ship:
+
+| Contender | Browser client |
+|---|---|
+| `webrpc-*` | webrpc-gen `-target=typescript` client, `fetch` + `JSON.parse` |
+| `rest`, `grpc-gateway` | hand-written `fetch` + `JSON.parse` |
+| `connect-json`, `connect-proto` | `@connectrpc/connect-web` Connect transport, `useBinaryFormat` false / true |
+| `connect-grpcweb` | `@connectrpc/connect-web` gRPC-Web transport |
+| `grpc-web` | official `grpc-web` npm client + `google-protobuf`, through Envoy |
+| `twirp-json`, `twirp-proto` | `fetch` + `@bufbuild/protobuf` (`toJson`/`fromBinary`) |
+
+- One static page per client, bundled with esbuild, served by the bench runner.
+- Metrics, measured in the page:
+  1. End-to-end latency p50 / p90 / p99 per call (`performance.now()` around the client call,
+     including encode and decode), at a fixed call rate.
+  2. Max calls/s from one tab (N concurrent calls in flight), and from K tabs.
+  3. Client CPU per call: encode + decode only, on the same 13.9 KB fixture, no network
+     (`JSON.parse`/`JSON.stringify` vs `fromBinary`/`toBinary` vs `deserializeBinary`).
+  4. JS bundle size per client, minified + gzipped.
+- Browser connection rules apply as-is: 6 connections per host on HTTP/1.1, 1 on HTTP/2.
+- Rounds interleaved across contenders, same as the server-cost runs.
 
 ## Transports
 
@@ -291,7 +320,6 @@ results/     <YYYY-MM-DD>-<webrpc-version>/ raw + meta.json + summary.json
 ## Out of scope
 
 - Service-to-service (native gRPC, h2c between backends).
-- Real browsers. The loadgen speaks the browser's protocols.
 - Envoy gRPC-JSON transcoder (later).
 - Non-Go targets.
 - TLS handshake cost (connection setup), mTLS.
