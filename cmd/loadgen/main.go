@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/webrpc/benchmarks/internal/prof"
 	"github.com/webrpc/benchmarks/loadgen"
 )
 
@@ -22,9 +23,12 @@ func main() {
 	flag.IntVar(&cfg.Conns, "conns", 64, "virtual users, one connection each")
 	flag.StringVar(&cfg.Addr, "addr", "127.0.0.1:8080", "server host:port")
 	flag.StringVar(&cfg.Cert, "cert", "certs/cert.pem", "certificate to trust (h2tls)")
+	pf := prof.Register()
 	flag.Parse()
+	stop := pf.Start()
 
 	res, err := loadgen.Run(cfg)
+	stop()
 	if b, jerr := json.Marshal(res); jerr == nil {
 		fmt.Println(string(b))
 	}

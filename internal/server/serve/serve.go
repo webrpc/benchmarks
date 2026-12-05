@@ -8,6 +8,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/webrpc/benchmarks/internal/prof"
 )
 
 const (
@@ -20,11 +25,12 @@ type Flags struct {
 	Addr      string
 	Transport string
 	Cert, Key string
+	Prof      *prof.Flags
 }
 
 // RegisterFlags adds -addr, -transport, -cert and -key to the default flag set.
 func RegisterFlags(defaultAddr string) *Flags {
-	f := &Flags{}
+	f := &Flags{Prof: prof.Register()}
 	flag.StringVar(&f.Addr, "addr", defaultAddr, "listen address")
 	flag.StringVar(&f.Transport, "transport", HTTP1, "http1 (cleartext HTTP/1.1) or h2tls (HTTP/2 over TLS 1.3)")
 	flag.StringVar(&f.Cert, "cert", "certs/cert.pem", "TLS certificate (h2tls)")
@@ -66,5 +72,15 @@ func (f *Flags) ListenAndServe(h http.Handler) {
 		log.Fatal(err)
 	}
 	log.Printf("listening on %s (%s)", ln.Addr(), f.Transport)
+	if f.Prof.CPU != "" || f.Prof.Mem != "" {
+		stop := f.Prof.Start()
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+		go func() {
+			<-sig
+			stop()
+			os.Exit(0)
+		}()
+	}
 	log.Fatal(Serve(srv, ln, f.Transport, f.Cert, f.Key))
 }
