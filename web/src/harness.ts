@@ -52,7 +52,7 @@ async function run({ start, interval, total }) {
     const wait = t - performance.now() - lead;
     if (wait > 1) await sleep(wait);
     while (performance.now() < t) {}
-    self.postMessage({ type: "tick", i });
+    self.postMessage({ type: "tick", i, at: performance.now() });
   }
   self.postMessage({ type: "done" });
 }
@@ -60,7 +60,7 @@ async function run({ start, interval, total }) {
 
 class Scheduler {
   private onPong?: (now: number) => void;
-  private onTick?: (i: number) => void;
+  private onTick?: (i: number, tickAt: number) => void;
   private onDone?: () => void;
   private onWarmed?: () => void;
   // worker clock minus page clock, in ms.
@@ -70,7 +70,7 @@ class Scheduler {
     worker.onmessage = (e) => {
       const m = e.data;
       if (m.type === "pong") this.onPong?.(m.now);
-      else if (m.type === "tick") this.onTick?.(m.i);
+      else if (m.type === "tick") this.onTick?.(m.i, m.at - this.offset);
       else if (m.type === "done") this.onDone?.();
       else if (m.type === "warmed") this.onWarmed?.();
     };
@@ -107,7 +107,8 @@ class Scheduler {
   }
 
   // start is on the page clock. Resolves after the last tick was delivered.
-  run(start: number, interval: number, total: number, onTick: (i: number) => void): Promise<void> {
+  // onTick gets the tick time the worker stamped, on the page clock.
+  run(start: number, interval: number, total: number, onTick: (i: number, tickAt: number) => void): Promise<void> {
     return new Promise((resolve) => {
       this.onTick = onTick;
       this.onDone = resolve;
@@ -207,6 +208,7 @@ export function install(create: CreateClient): void {
       const latenciesMs: number[] = [];
       const latenciesFromActualMs: number[] = [];
       const lag: number[] = [];
+      const delivery: number[] = [];
       const outstanding = new Set<AbortController>();
       const pending: Promise<void>[] = [];
       let completed = 0;
@@ -217,10 +219,13 @@ export function install(create: CreateClient): void {
       const sched = await Scheduler.create();
       const start = performance.now() + 50;
       // Ticks are delivered in order before the worker's done message, so pending is final once run resolves.
-      await sched.run(start, interval, scheduled, (i) => {
+      await sched.run(start, interval, scheduled, (i, tickAt) => {
         const actual = performance.now();
         const intended = start + i * interval;
-        lag.push(actual - intended);
+        // Dispatch lag is the schedule's own accuracy, stamped in the worker at the tick. Latency still counts
+        // from the intended start, so main-thread delivery delay (delivery lag) is charged to the contender.
+        lag.push(tickAt - intended);
+        delivery.push(actual - tickAt);
         const ctrl = new AbortController();
         outstanding.add(ctrl);
         pending.push(
@@ -266,6 +271,7 @@ export function install(create: CreateClient): void {
         latenciesMs,
         latenciesFromActualMs,
         dispatchLagMs: percentiles(lag),
+        deliveryLagMs: percentiles(delivery),
         achievedRate: elapsedMs ? completed / (elapsedMs / 1000) : 0,
         elapsedMs,
       };

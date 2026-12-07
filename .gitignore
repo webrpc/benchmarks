@@ -2,3 +2,4 @@ certs/
 bin/
 web/node_modules/
 web/dist/
+results/

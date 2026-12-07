@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,8 +25,15 @@ func main() {
 	flag.IntVar(&cfg.Conns, "conns", 0, "http1 connections per host (default 6, like Chrome); h2tls always uses 1")
 	flag.StringVar(&cfg.Addr, "addr", "127.0.0.1:8080", "server host:port")
 	flag.StringVar(&cfg.Cert, "cert", "certs/cert.pem", "certificate to trust (h2tls)")
+	flag.Float64Var(&cfg.MaxSendLagMs, "max-send-lag-ms", loadgen.DefaultMaxSendLagMs, "flag a paced round whose send lag p99 exceeds this")
+	pids := flag.String("server-pids", "", "comma-separated server PIDs whose CPU is sampled over the timed window")
 	pf := prof.Register()
 	flag.Parse()
+	for _, p := range strings.Split(*pids, ",") {
+		if n, err := strconv.Atoi(strings.TrimSpace(p)); err == nil {
+			cfg.ServerPIDs = append(cfg.ServerPIDs, n)
+		}
+	}
 	stop := pf.Start()
 
 	res, err := loadgen.Run(cfg)

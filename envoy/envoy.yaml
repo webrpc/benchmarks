@@ -35,11 +35,9 @@ static_resources:
                       response_direction_config:
                         common_config:
                           min_content_length: 100
-                          content_type:
-                            - application/grpc-web
-                            - application/grpc-web+proto
-                            - application/javascript
-                            - text/html
+                          content_type_matcher:
+                            safe_regex:
+                              regex: "^(application/grpc-web(\\+proto)?|application/javascript|text/html)(;.*)?$"
                       compressor_library:
                         name: gzip
                         typed_config:

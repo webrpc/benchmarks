@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	width    = 760
+	width    = 900
 	labelW   = 230
 	barX     = labelW + 16
 	barMaxW  = 330
@@ -25,6 +25,7 @@ const (
 	topPad   = 64
 	footerH  = 34
 	noteH    = 16
+	subH     = 16
 	styleCSS = `
 .bg{fill:#f6f7f9}.title{fill:#1f2328;font:600 17px system-ui,sans-serif}
 .sub,.foot{fill:#59636e;font:12px system-ui,sans-serif}
@@ -46,6 +47,23 @@ func slug(s string) string {
 
 const flagNote = "hatched bar, \u00b1: flagged (spread >15%, missed pacing, extra connections, ungzipped responses, or client-bound), read with caution"
 
+// wrap breaks s at spaces into lines of at most n characters.
+func wrap(s string, n int) []string {
+	var lines []string
+	line := ""
+	for _, w := range strings.Fields(s) {
+		if line != "" && len(line)+1+len(w) > n {
+			lines = append(lines, line)
+			line = ""
+		}
+		if line != "" {
+			line += " "
+		}
+		line += w
+	}
+	return append(lines, line)
+}
+
 func render(c summary.Chart, footer string) string {
 	if c.Footer != "" {
 		footer = c.Footer
@@ -57,7 +75,9 @@ func render(c summary.Chart, footer string) string {
 			break
 		}
 	}
-	h := topPad + len(c.Bars)*rowH + footerH + len(notes)*noteH
+	subs := wrap(c.Sub, 140)
+	top := topPad + (len(subs)-1)*subH
+	h := top + len(c.Bars)*rowH + footerH + len(notes)*noteH
 	scale := 100.0
 	for _, b := range c.Bars {
 		scale = max(scale, b.Hi, b.Value)
@@ -69,10 +89,12 @@ func render(c summary.Chart, footer string) string {
 	sb.WriteString(`<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="hatch" x1="0" y1="0" x2="0" y2="6"/></pattern></defs>`)
 	fmt.Fprintf(&sb, `<rect class="bg" width="%d" height="%d" rx="8"/>`, width, h)
 	fmt.Fprintf(&sb, `<text class="title" x="20" y="28">%s</text>`, html.EscapeString(c.Title))
-	fmt.Fprintf(&sb, `<text class="sub" x="20" y="47">%s</text>`, html.EscapeString(c.Sub))
-	fmt.Fprintf(&sb, `<line class="grid" x1="%d" y1="%d" x2="%d" y2="%d"/>`, barX, topPad-6, barX, topPad+len(c.Bars)*rowH)
+	for i, l := range subs {
+		fmt.Fprintf(&sb, `<text class="sub" x="20" y="%d">%s</text>`, 47+i*subH, html.EscapeString(l))
+	}
+	fmt.Fprintf(&sb, `<line class="grid" x1="%d" y1="%d" x2="%d" y2="%d"/>`, barX, top-6, barX, top+len(c.Bars)*rowH)
 	for i, b := range c.Bars {
-		cy := float64(topPad + i*rowH + rowH/2)
+		cy := float64(top + i*rowH + rowH/2)
 		cls := ""
 		if b.Own {
 			cls = " own"

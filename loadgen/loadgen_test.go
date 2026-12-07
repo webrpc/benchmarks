@@ -117,14 +117,14 @@ func TestAllTargets(t *testing.T) {
 	}
 }
 
-// h2tls multiplexes every call over one connection; http1 uses at most one connection per call.
+// h2tls multiplexes every call over one connection; http1 never has more than its limit open at once.
 func checkConnections(t *testing.T, tp string, r loadgen.Result) {
 	t.Helper()
 	switch {
 	case tp == loadgen.H2TLS && r.Connections != 1:
 		t.Fatalf("h2tls dialed %d connections, want 1", r.Connections)
-	case tp == loadgen.HTTP1 && (r.Connections < 1 || r.Connections > int64(r.Concurrency)):
-		t.Fatalf("http1 dialed %d connections, want 1..%d", r.Connections, r.Concurrency)
+	case tp == loadgen.HTTP1 && (r.PeakConnections < 1 || r.PeakConnections > int64(r.ConnLimit)):
+		t.Fatalf("http1 had %d connections open at once, want 1..%d", r.PeakConnections, r.ConnLimit)
 	}
 }
 
@@ -193,27 +193,34 @@ func TestErrorRate(t *testing.T) {
 
 func TestRoundFlags(t *testing.T) {
 	ok := loadgen.Result{Mode: "rate", Transport: loadgen.H2TLS, Rate: 1000, AchievedRPS: 990, SendLagP99ms: 0.4, Connections: 1}
-	if f := loadgen.Flags(ok); len(f) != 0 {
+	if f := loadgen.Flags(ok, 5); len(f) != 0 {
 		t.Fatalf("clean round flagged: %v", f)
 	}
 	slowRate := ok
 	slowRate.AchievedRPS = 960
-	if f := loadgen.Flags(slowRate); len(f) != 1 {
+	if f := loadgen.Flags(slowRate, 5); len(f) != 1 {
 		t.Fatalf("achieved 96%% must flag once: %v", f)
 	}
 	lag := ok
-	lag.SendLagP99ms = 1.5
-	if f := loadgen.Flags(lag); len(f) != 1 {
-		t.Fatalf("send lag 1.5 ms must flag once: %v", f)
+	lag.SendLagP99ms = 6
+	if f := loadgen.Flags(lag, 5); len(f) != 1 {
+		t.Fatalf("send lag 6 ms must flag once at a 5 ms gate: %v", f)
 	}
 	conns := ok
 	conns.Connections = 3
-	if f := loadgen.Flags(conns); len(f) != 1 {
+	if f := loadgen.Flags(conns, 5); len(f) != 1 {
 		t.Fatalf("h2tls with 3 connections must flag: %v", f)
 	}
 	conns.Transport = loadgen.HTTP1
-	if f := loadgen.Flags(conns); len(f) != 0 {
-		t.Fatalf("http1 may use many connections: %v", f)
+	if f := loadgen.Flags(conns, 5); len(f) != 0 {
+		t.Fatalf("http1 re-dials are fine while the limit holds: %v", f)
+	}
+	conns.ConnLimit, conns.PeakConnections = 6, 7
+	if f := loadgen.Flags(conns, 5); len(f) != 1 {
+		t.Fatalf("http1 above its connection limit at once must flag: %v", f)
+	}
+	if f := loadgen.Flags(lag, 10); len(f) != 0 {
+		t.Fatalf("the send lag gate is configurable: %v", f)
 	}
 }
 

@@ -39,6 +39,13 @@ type Result struct {
 	RateServerCPUUSPerReq Stat `json:"rate_server_cpu_us_per_req"`
 	// Utilization is the common latency rate over this contender's own median max req/s on this transport.
 	Utilization float64 `json:"utilization"`
+	// Retries counts rounds that needed a second attempt; the discarded attempts stay in raw/.
+	Retries int `json:"retries"`
+	// Latency medians use clean rounds only: LatencyRoundsKept of LatencyRounds. LatencyDropped: fewer than half were
+	// clean, so the pair is left out of the latency charts.
+	LatencyRounds     int  `json:"latency_rounds"`
+	LatencyRoundsKept int  `json:"latency_rounds_kept"`
+	LatencyDropped    bool `json:"latency_dropped"`
 	// Median CPU cores busy during the paced rounds.
 	RateLoadgenCores float64  `json:"rate_loadgen_cores"`
 	RateServerCores  float64  `json:"rate_server_cores"`
@@ -186,10 +193,14 @@ type BrowserResult struct {
 	// ServerCPUUSPerReq is server CPU over completed calls in the max rounds.
 	ServerCPUUSPerReq Stat `json:"server_cpu_us_per_req"`
 	// Utilization is the common browser rate over this contender's own median browser max on this transport.
-	Utilization   float64  `json:"utilization"`
-	Errors        int64    `json:"errors"`
-	FlaggedRounds int      `json:"flagged_rounds"`
-	FlagReasons   []string `json:"flag_reasons,omitempty"`
+	Utilization       float64  `json:"utilization"`
+	Retries           int      `json:"retries"`
+	LatencyRounds     int      `json:"latency_rounds"`
+	LatencyRoundsKept int      `json:"latency_rounds_kept"`
+	LatencyDropped    bool     `json:"latency_dropped"`
+	Errors            int64    `json:"errors"`
+	FlaggedRounds     int      `json:"flagged_rounds"`
+	FlagReasons       []string `json:"flag_reasons,omitempty"`
 }
 
 // CodecOp is one browser encode/decode op, median microseconds per call.
@@ -215,7 +226,9 @@ type Browser struct {
 	Rate        int             `json:"rate_rps"`
 	Results     []BrowserResult `json:"results"`
 	Codec       []CodecOp       `json:"codec,omitempty"`
-	Bundles     []BundleSize    `json:"bundles,omitempty"`
+	// CodecShortBatches counts codec batches shorter than the minimum; any makes the codec timings less reliable.
+	CodecShortBatches int          `json:"codec_short_batches"`
+	Bundles           []BundleSize `json:"bundles,omitempty"`
 }
 
 // MinRounds is the least number of rounds a result needs to be published as final.

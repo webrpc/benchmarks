@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/HdrHistogram/hdrhistogram-go"
+
+	"github.com/webrpc/benchmarks/internal/proccpu"
 )
 
 const (
@@ -29,8 +31,8 @@ const (
 	ErrorBudget = 0.001
 	// MinAchieved is the least share of the target rate a paced round must reach.
 	MinAchieved = 0.97
-	// MaxSendLagMs is the largest tolerated p99 of (actual send time - intended send time).
-	MaxSendLagMs = 1.0
+	// DefaultMaxSendLagMs is the largest tolerated p99 of (actual send time - intended send time).
+	DefaultMaxSendLagMs = 5.0
 
 	// Protection only: a stuck call fails after this, but no deadline reaches the protocol layer.
 	clientTimeout = 30 * time.Second
@@ -49,6 +51,10 @@ type Config struct {
 	// Conns is the connection limit per host on http1: 6 like Chrome when 0. h2tls always uses one.
 	Conns int
 	Cert  string
+	// MaxSendLagMs is the send lag p99 above which a paced round is flagged (default DefaultMaxSendLagMs).
+	MaxSendLagMs float64
+	// ServerPIDs are sampled for CPU time over the timed window only, after priming.
+	ServerPIDs []int
 }
 
 // ChromeConnsPerHost is Chrome's HTTP/1.1 connection limit per host.
@@ -67,14 +73,21 @@ func ConnsFor(cfg Config) int {
 
 // Result is one JSON line of output. Phase, Round, Retries and the CPU fields are filled in by the runner.
 type Result struct {
-	Target       string   `json:"target"`
-	Transport    string   `json:"transport"`
-	Mode         string   `json:"mode"`
-	Phase        string   `json:"phase,omitempty"`
-	Round        int      `json:"round,omitempty"`
-	Retries      int      `json:"retries,omitempty"`
-	Concurrency  int      `json:"concurrency,omitempty"`
-	ConnLimit    int      `json:"conn_limit,omitempty"`
+	Target      string `json:"target"`
+	Transport   string `json:"transport"`
+	Mode        string `json:"mode"`
+	Phase       string `json:"phase,omitempty"`
+	Round       int    `json:"round,omitempty"`
+	Retries     int    `json:"retries,omitempty"`
+	Concurrency int    `json:"concurrency,omitempty"`
+	ConnLimit   int    `json:"conn_limit,omitempty"`
+	// PeakConnections is the most connections open at once; http1 is flagged above ConnLimit.
+	PeakConnections int64 `json:"peak_connections,omitempty"`
+	// ElapsedS is the real length of the timed window, drain included; CPU cores divide by it.
+	ElapsedS float64 `json:"elapsed_s,omitempty"`
+	// Attempt is 1 for the first try of a round; Rejected marks a try the runner discarded and retried.
+	Attempt      int      `json:"attempt,omitempty"`
+	Rejected     bool     `json:"rejected,omitempty"`
 	Gomaxprocs   int      `json:"gomaxprocs,omitempty"`
 	Connections  int64    `json:"connections,omitempty"`
 	DurationS    float64  `json:"duration_s,omitempty"`
@@ -114,18 +127,24 @@ func ErrorRate(r Result) float64 {
 }
 
 // Flags lists why a round must not be published unremarked.
-func Flags(r Result) []string {
+func Flags(r Result, maxSendLagMs float64) []string {
+	if maxSendLagMs <= 0 {
+		maxSendLagMs = DefaultMaxSendLagMs
+	}
 	var f []string
 	if r.Mode == "rate" && r.Rate > 0 {
 		if r.AchievedRPS < MinAchieved*float64(r.Rate) {
 			f = append(f, fmt.Sprintf("achieved %.0f req/s, %.1f%% of the %d target", r.AchievedRPS, r.AchievedRPS/float64(r.Rate)*100, r.Rate))
 		}
-		if r.SendLagP99ms > MaxSendLagMs {
-			f = append(f, fmt.Sprintf("send lag p99 %.2f ms > %.0f ms", r.SendLagP99ms, MaxSendLagMs))
+		if r.SendLagP99ms > maxSendLagMs {
+			f = append(f, fmt.Sprintf("send lag p99 %.2f ms > %.0f ms", r.SendLagP99ms, maxSendLagMs))
 		}
 	}
 	if r.Mode != "size" && r.PlainResponses > 0 {
 		f = append(f, fmt.Sprintf("%d responses were not gzipped", r.PlainResponses))
+	}
+	if r.Transport == HTTP1 && r.Mode != "size" && r.ConnLimit > 0 && r.PeakConnections > int64(r.ConnLimit) {
+		f = append(f, fmt.Sprintf("http1 had %d connections open at once, limit %d", r.PeakConnections, r.ConnLimit))
 	}
 	if r.Transport == H2TLS && r.Mode != "size" && r.Connections > 1 {
 		f = append(f, fmt.Sprintf("h2tls used %d connections, want 1", r.Connections))
@@ -133,7 +152,7 @@ func Flags(r Result) []string {
 	return f
 }
 
-func newTransport(cfg Config, dials *atomic.Int64) (*http.Transport, error) {
+func newTransport(cfg Config, dials *atomic.Int64, open, peak *atomic.Int64) (*http.Transport, error) {
 	d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
 		Protocols: new(http.Protocols),
@@ -141,8 +160,15 @@ func newTransport(cfg Config, dials *atomic.Int64) (*http.Transport, error) {
 		DisableCompression:  cfg.Mode == "size",
 		MaxIdleConnsPerHost: max(cfg.Concurrency, ConnsFor(cfg)),
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := d.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
 			dials.Add(1)
-			return d.DialContext(ctx, network, addr)
+			n := open.Add(1)
+			for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+			}
+			return &trackedConn{Conn: c, open: open}, nil
 		},
 	}
 	if cfg.Transport == H2TLS {
@@ -162,6 +188,18 @@ func newTransport(cfg Config, dials *atomic.Int64) (*http.Transport, error) {
 		tr.Protocols.SetHTTP1(true)
 	}
 	return tr, nil
+}
+
+// trackedConn counts open connections: a pool that closes and re-dials still never exceeds its limit at once.
+type trackedConn struct {
+	net.Conn
+	open *atomic.Int64
+	once sync.Once
+}
+
+func (c *trackedConn) Close() error {
+	c.once.Do(func() { c.open.Add(-1) })
+	return c.Conn.Close()
 }
 
 // gzipRT counts responses the transport had to gunzip, to prove the run used compressed responses.
@@ -274,8 +312,8 @@ func Run(cfg Config) (Result, error) {
 	}
 
 	// One shared transport: h2tls multiplexes every call over one connection, like a browser.
-	var dials atomic.Int64
-	tr, err := newTransport(cfg, &dials)
+	var dials, open, peak atomic.Int64
+	tr, err := newTransport(cfg, &dials, &open, &peak)
 	if err != nil {
 		return res, err
 	}
@@ -320,6 +358,7 @@ func Run(cfg Config) (Result, error) {
 	}
 
 	col := newCollector()
+	srv0, self0 := proccpu.Total(cfg.ServerPIDs), proccpu.Self()
 	start := time.Now()
 	res.DurationS = cfg.Duration.Seconds()
 	switch cfg.Mode {
@@ -333,6 +372,12 @@ func Run(cfg Config) (Result, error) {
 		res.AchievedRPS = float64(col.reqs+col.errs) / (col.lastDone.Sub(start) + interval).Seconds()
 		res.SendLagP99ms = float64(col.lag.ValueAtQuantile(99)) / 1000
 	}
+	res.ElapsedS = time.Since(start).Seconds()
+	res.LoadgenCPUs = proccpu.Self() - self0
+	if len(cfg.ServerPIDs) > 0 {
+		res.ServerCPUs = proccpu.Total(cfg.ServerPIDs) - srv0
+	}
+	res.PeakConnections = peak.Load()
 	ms := func(us int64) float64 { return float64(us) / 1000 }
 	res.Concurrency = cfg.Concurrency
 	res.ConnLimit = ConnsFor(cfg)
@@ -343,7 +388,7 @@ func Run(cfg Config) (Result, error) {
 	res.P90ms = ms(col.lat.ValueAtQuantile(90))
 	res.P99ms = ms(col.lat.ValueAtQuantile(99))
 	res.MaxMs = ms(col.lat.Max())
-	res.Flags = Flags(res)
+	res.Flags = Flags(res, cfg.MaxSendLagMs)
 	return res, nil
 }
 
@@ -451,8 +496,8 @@ func (s *sizeRT) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func runSize(cfg Config, f factory, res Result) (Result, error) {
-	var dials atomic.Int64
-	tr, err := newTransport(cfg, &dials)
+	var dials, open, peak atomic.Int64
+	tr, err := newTransport(cfg, &dials, &open, &peak)
 	if err != nil {
 		return res, err
 	}

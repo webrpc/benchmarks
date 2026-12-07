@@ -92,7 +92,17 @@ try {
     );
     if (!res.crossOriginIsolated) fail("codec run was not crossOriginIsolated");
   } else {
+    // The first RPC response seen during validate(): its protocol and Content-Encoding prove the wire is as intended.
+    const cdp = await ctx.newCDPSession(pages[0]);
+    await cdp.send("Network.enable");
+    const wire = [];
+    cdp.on("Network.responseReceived", (e) => {
+      if ((e.type !== "Fetch" && e.type !== "XHR") || new URL(e.response.url).pathname.startsWith("/bench/")) return;
+      const h = Object.fromEntries(Object.entries(e.response.headers).map(([k, v]) => [k.toLowerCase(), v]));
+      wire.push({ url: e.response.url, status: e.response.status, protocol: e.response.protocol, contentEncoding: h["content-encoding"] ?? "" });
+    });
     const v = await pages[0].evaluate(() => window.bench.validate());
+    result.wire = wire[0];
     try {
       deepStrictEqual(v.got, v.want);
     } catch (e) {
@@ -154,6 +164,7 @@ try {
         achievedRate: elapsedMs ? completed / (elapsedMs / 1000) : 0,
         // Per-tab p99s cannot be merged; the worst tab is reported.
         dispatchLagP99Ms: Math.max(...runs.map((r) => r.dispatchLagMs.p99)),
+        deliveryLagP99Ms: Math.max(...runs.map((r) => r.deliveryLagMs.p99)),
         warmupErrors: warmErrors,
       });
       if (!completed) fail("no calls completed");

@@ -72,8 +72,10 @@ export interface RateResult {
   latenciesMs: number[];
   // Latency from the instant the call actually started in the page.
   latenciesFromActualMs: number[];
-  // actual start minus intended start, over all scheduled calls: how well the page kept the schedule.
+  // The Worker's tick time (stamped in the Worker) minus the intended start: how well the schedule kept time.
   dispatchLagMs: Percentiles;
+  // The page receiving the tick minus the Worker's stamp: main-thread delay, which stays in the latency.
+  deliveryLagMs: Percentiles;
   // completed / (last completion - first intended start), per second.
   achievedRate: number;
   elapsedMs: number;

@@ -21,10 +21,10 @@ Open `bench.html?client=<contender>` (optionally `&base=<api origin>`) or `bench
   page never spins. Every call has an AbortController; at the drain timeout outstanding calls are
   aborted and counted in `timedOut`. Returns only after every call settled.
   Result: `scheduled, completed, timedOut, errors, failed, latenciesMs` (from the intended start),
-  `latenciesFromActualMs`, `dispatchLagMs {p50,p99,max}` (actual minus intended start),
+  `latenciesFromActualMs`, `dispatchLagMs {p50,p99,max}` (the Worker's tick time, stamped in the Worker, minus the intended start: schedule accuracy), `deliveryLagMs` (page receives the tick minus the Worker's stamp: main-thread delay, which stays in the latency),
   `achievedRate` (completed / (last completion - first intended start)), `elapsedMs`.
-  `failed` is true if any call timed out or errored. Dispatch lag is page-side scheduling delay:
-  report it next to the latency, and treat a run with a large p99 lag as noisy.
+  `failed` is true if any call timed out or errored. A large dispatch lag p99 means the
+  schedule itself ran late (noisy host): report it next to the latency. Delivery lag is already in the latency.
 - `validate()`: one untimed call; returns `{got, want}` normalized views of the decoded response and
   of `response.json`. They must be deep-equal.
 - `runCodec({warmupMs?=1000, rounds?=7, minBatchMs?=20})`: codec micro benchmark (codec page only).

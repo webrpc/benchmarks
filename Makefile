@@ -1,7 +1,7 @@
 WEBRPC_GEN ?= go tool webrpc-gen
 SCHEMA     := schema/timeline.ridl
 
-.PHONY: generate web-deps certs micro bench bench-quick charts clean
+.PHONY: generate web-deps web-build setup certs micro bench bench-quick charts clean
 
 web-deps:
 	pnpm -C web install --frozen-lockfile
@@ -15,6 +15,13 @@ generate: web-deps
 	$(WEBRPC_GEN) -schema=$(SCHEMA) -target=typescript -client -out=web/gen/webrpc/timeline.gen.ts
 	go run ./cmd/fixturegen -out web/fixture
 
+web-build: web-deps
+	pnpm -C web build
+
+# One-time setup on a clean machine; also needs Go, Node, pnpm and Envoy on PATH.
+setup: web-deps certs
+	pnpm -C web exec playwright install chromium
+
 certs:
 	go run ./scripts/gencert -out certs
 
@@ -22,11 +29,13 @@ certs:
 micro:
 	scripts/micro.sh $(RUN)
 
-bench:
-	scripts/run.sh
+# Usage: make bench [ARGS="-browser=false -skip-grpc-web"]. web/dist is rebuilt first so it is never stale.
+ARGS ?=
+bench: web-build
+	scripts/run.sh $(ARGS)
 
-bench-quick:
-	scripts/run.sh -quick
+bench-quick: web-build
+	scripts/run.sh -quick $(ARGS)
 
 # Usage: make charts SUMMARY=results/<run>/summary.json
 charts:

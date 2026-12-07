@@ -1,4 +1,5 @@
-// Package micro compares encode/decode cost of each JSON library and protobuf.
+// Package micro compares encode/decode cost of each JSON library and protobuf: BenchmarkClient* on shared fixture
+// types, BenchmarkServer* on what each Go server really decodes and encodes.
 package micro
 
 import (
@@ -43,7 +44,9 @@ var jsonCodecs = []codec{
 	{"sonic", sonicCfg.Marshal, sonicCfg.Unmarshal},
 }
 
-func BenchmarkEncode(b *testing.B) {
+// BenchmarkClientEncode and BenchmarkClientDecode time the libraries on the shared fixture types, the
+// request on the way out and the response on the way in, as a client does. The servers run BenchmarkServer*.
+func BenchmarkClientEncode(b *testing.B) {
 	req, resp := fixture.Request(), fixture.Response()
 	for _, c := range jsonCodecs {
 		b.Run(c.name+"/request", func(b *testing.B) { encode(b, c.marshal, req) })
@@ -56,7 +59,7 @@ func BenchmarkEncode(b *testing.B) {
 	b.Run("protojson/response", func(b *testing.B) { encode(b, protojsonMarshal, pbResp) })
 }
 
-func BenchmarkDecode(b *testing.B) {
+func BenchmarkClientDecode(b *testing.B) {
 	for _, c := range jsonCodecs {
 		reqBytes, _ := c.marshal(fixture.Request())
 		respBytes, _ := c.marshal(fixture.Response())

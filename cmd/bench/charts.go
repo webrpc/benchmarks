@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 
@@ -36,11 +37,15 @@ func buildCharts(s summary.Summary) []summary.Chart {
 	// Server CPU does not count the client, so it comes first.
 	for _, tp := range transports {
 		c := statChart("Server CPU per request (µs, lower is better), "+transportTitle[tp],
-			"server + Envoy process CPU time / completed calls at max load, "+calls(tp), pick(tp), statOpts{
-				get:    func(r summary.Result) summary.Stat { return r.ServerCPUUSPerReq },
+			"server + Envoy process CPU time / completed calls over the timed window at the achieved max, "+calls(tp), pick(tp), statOpts{
+				get: func(r summary.Result) summary.Stat {
+					st := r.ServerCPUUSPerReq
+					st.Flagged = st.Flagged || r.ClientBound // an unsaturated server looks more expensive per call
+					return st
+				},
 				format: summary.FormatUS,
 			})
-		c.Notes = append(c.Notes, "Excludes the load generator's CPU.")
+		c.Notes = append(c.Notes, "Excludes the load generator's CPU. Hatched: client-bound, the client may be the limit and the server not saturated.")
 		charts = append(charts, c)
 	}
 	for _, tp := range transports {
@@ -57,19 +62,19 @@ func buildCharts(s summary.Summary) []summary.Chart {
 		charts = append(charts, c)
 	}
 	latSub := func(tp string) string {
-		return fmt.Sprintf("open loop at %d req/s, the same rate for every contender and transport, up to %d calls in flight, gzip, lower is better",
+		return fmt.Sprintf("open loop at %d req/s, the same rate for every contender and transport, up to %d calls in flight, gzip, lower is better. Median of the clean rounds, n = clean/total rounds.",
 			s.Rate, s.Concurrency)
 	}
-	// Flagged contender+transport pairs stay in results, with their flags, but are not charted.
+	// Flagged rounds stay in raw/ and results, but not in the median; a pair with fewer than half its rounds clean is left out.
 	latency := func(title string, get func(summary.Result) summary.Stat) {
 		for _, tp := range transports {
 			c := statChart(title+", "+transportTitle[tp], latSub(tp), pick(tp), statOpts{
-				get: get, format: summary.FormatMs, dropFlagged: true,
+				get: get, format: summary.FormatMs, drop: func(r summary.Result) bool { return r.LatencyDropped },
 				amount: func(r summary.Result, st summary.Stat) string {
-					return fmt.Sprintf("%s · %.0f%% of max", summary.FormatMs(st.Median), r.Utilization*100)
+					return fmt.Sprintf("%s · %.0f%% of max · n=%d/%d", summary.FormatMs(st.Median), r.Utilization*100, r.LatencyRoundsKept, r.LatencyRounds)
 				},
 			})
-			c.Notes = append(c.Notes, "% of max: the common rate over this contender's own median max req/s. Flagged pairs are left out.")
+			c.Notes = append(c.Notes, "% of max: the common rate over this contender's own median max req/s. Flagged rounds are left out of the median.")
 			charts = append(charts, c)
 		}
 	}
@@ -133,24 +138,25 @@ func browserCharts(s summary.Summary, b *summary.Browser) []summary.Chart {
 		var rs []summary.Result
 		for _, r := range b.Results {
 			if r.Transport == tp {
-				rs = append(rs, summary.Result{Contender: r.Contender, Transport: tp, E2ERPS: r.MaxRPS, P50ms: r.P50ms, P99ms: r.P99ms, Utilization: r.Utilization})
+				rs = append(rs, summary.Result{Contender: r.Contender, Transport: tp, E2ERPS: r.MaxRPS, P50ms: r.P50ms, P99ms: r.P99ms, Utilization: r.Utilization,
+					LatencyRounds: r.LatencyRounds, LatencyRoundsKept: r.LatencyRoundsKept, LatencyDropped: r.LatencyDropped})
 			}
 		}
 		return rs
 	}
 	conns := func(tp string) string {
-		return fmt.Sprintf("%s, %d calls in flight, %d tab(s), %d connection(s), gzip", b.Chromium, b.Concurrency, b.Tabs, s.Conns[tp])
+		return fmt.Sprintf("%s, %d calls in flight, %d tab(s), gzip. Chrome: max 6 connections per host on HTTP/1.1, 1 on HTTP/2", b.Chromium, b.Concurrency, b.Tabs)
 	}
 	note := "grpc-web is the official grpc-web client through Envoy."
 	latency := func(title string, get func(summary.Result) summary.Stat) {
 		for _, tp := range transports {
 			c := statChart(title+", "+transportTitle[tp], fmt.Sprintf("open loop at %d req/s, the same rate for every contender and transport, %s, lower is better", b.Rate, conns(tp)), pick(tp), statOpts{
-				get: get, format: summary.FormatMs, dropFlagged: true,
+				get: get, format: summary.FormatMs, drop: func(r summary.Result) bool { return r.LatencyDropped },
 				amount: func(r summary.Result, st summary.Stat) string {
-					return fmt.Sprintf("%s · %.0f%% of max", summary.FormatMs(st.Median), r.Utilization*100)
+					return fmt.Sprintf("%s · %.0f%% of max · n=%d/%d", summary.FormatMs(st.Median), r.Utilization*100, r.LatencyRoundsKept, r.LatencyRounds)
 				},
 			})
-			c.Notes = append(c.Notes, "% of max: the common rate over this contender's own median browser max. Flagged pairs are left out.", note)
+			c.Notes = append(c.Notes, "% of max: the common rate over this contender's own median browser max. Flagged rounds are left out of the median.", note)
 			out = append(out, c)
 		}
 	}
@@ -160,7 +166,7 @@ func browserCharts(s summary.Summary, b *summary.Browser) []summary.Chart {
 		c := statChart("Browser max req/s, "+transportTitle[tp], "closed loop, "+conns(tp)+", higher is better", pick(tp), statOpts{
 			higherBetter: true, get: func(r summary.Result) summary.Stat { return r.E2ERPS }, format: summary.FormatRPS,
 		})
-		c.Notes = append(c.Notes, note)
+		c.Notes = append(c.Notes, "The limit may be the browser tab, not the server: compare with server CPU per request.", note)
 		out = append(out, c)
 	}
 	return out
@@ -183,6 +189,9 @@ func codecChart(b *summary.Browser) summary.Chart {
 			"Other ops build typed messages, so compare decodes with that in mind.",
 		},
 	}
+	if b.CodecShortBatches > 0 {
+		c.Sub += fmt.Sprintf(" %d short batches: timings are less reliable.", b.CodecShortBatches)
+	}
 	var top float64
 	for _, o := range b.Codec {
 		top = max(top, o.EncodeUS, o.DecodeUS)
@@ -193,7 +202,7 @@ func codecChart(b *summary.Browser) summary.Chart {
 			what string
 			us   float64
 		}{{"encode", o.EncodeUS}, {"decode", o.DecodeUS}} {
-			c.Bars = append(c.Bars, summary.Bar{Label: shortOp(o.Name) + " " + v.what, Value: round1(v.us / top * 100), Amount: summary.FormatUS(v.us), Own: own})
+			c.Bars = append(c.Bars, summary.Bar{Label: shortOp(o.Name) + " " + v.what, Value: round1(v.us / top * 100), Amount: summary.FormatUS(v.us), Own: own, Flagged: b.CodecShortBatches > 0})
 		}
 	}
 	return c
@@ -234,7 +243,7 @@ func round1(v float64) float64 { return float64(int(v*10+0.5)) / 10 }
 
 type statOpts struct {
 	higherBetter bool
-	dropFlagged  bool
+	drop         func(summary.Result) bool // pairs left out of the chart, named in its subtitle
 	get          func(summary.Result) summary.Stat
 	format       func(float64) string
 	amount       func(summary.Result, summary.Stat) string // overrides format for the bar label
@@ -242,10 +251,13 @@ type statOpts struct {
 
 func statChart(title, sub string, in []summary.Result, o statOpts) summary.Chart {
 	var rs []summary.Result
+	var dropped []string
 	for _, r := range in {
-		if !(o.dropFlagged && o.get(r).Flagged) {
-			rs = append(rs, r)
+		if o.drop != nil && o.drop(r) {
+			dropped = append(dropped, r.Contender)
+			continue
 		}
+		rs = append(rs, r)
 	}
 	get := o.get
 	sort.SliceStable(rs, func(i, j int) bool {
@@ -259,6 +271,13 @@ func statChart(title, sub string, in []summary.Result, o statOpts) summary.Chart
 		top = max(top, get(r).Median)
 	}
 	c := summary.Chart{Title: title, Sub: sub}
+	if len(dropped) > 0 {
+		c.Sub += " Left out, fewer than half the rounds clean: " + strings.Join(dropped, ", ") + "."
+	}
+	if len(rs) == 0 {
+		log.Printf("WARNING: chart %q has no bars: every pair was flagged", title)
+		c.Sub += " NO BARS: every pair was flagged."
+	}
 	for _, r := range rs {
 		st := get(r)
 		amt := o.format(st.Median)
