@@ -43,6 +43,9 @@ type opts struct {
 	duration, warmup       time.Duration
 	concurrency, conns     int
 	webDist                string
+	browser                bool
+	browserTabs            int
+	browserConcurrency     int
 	contenders, transports string
 	quick                  bool
 	out                    string
@@ -85,15 +88,18 @@ type cell struct {
 }
 
 type env struct {
-	o        opts
-	ctx      context.Context
-	rng      *rand.Rand
-	pinned   bool
-	envoy    string // path or ""
-	runDir   string
-	rawFiles map[string]*os.File
-	globals  []*proc // grpc backend and Envoy live for the whole run
-	cells    map[string]*cell
+	o         opts
+	ctx       context.Context
+	rng       *rand.Rand
+	pinned    bool
+	envoy     string // path or ""
+	runDir    string
+	rawFiles  map[string]*os.File
+	globals   []*proc // grpc backend and Envoy live for the whole run
+	cells     map[string]*cell
+	bcells    map[string]*bcell
+	chromium  string
+	codecDone bool
 }
 
 func main() {
@@ -104,6 +110,9 @@ func main() {
 	flag.IntVar(&o.concurrency, "concurrency", 64, "calls in flight; on http1 the ones above -conns queue for a connection, as in Chrome")
 	flag.IntVar(&o.conns, "conns", loadgen.ChromeConnsPerHost, "http1 connections per host (Chrome: 6); h2tls always uses 1")
 	flag.StringVar(&o.webDist, "web-dist", "web/dist", "directory Envoy serves under /bench/ (same-origin bench page)")
+	flag.BoolVar(&o.browser, "browser", true, "run the headless Chromium phase (needs node, pnpm -C web build, Playwright Chromium)")
+	flag.IntVar(&o.browserTabs, "browser-tabs", 1, "Chromium tabs sharing the browser load")
+	flag.IntVar(&o.browserConcurrency, "browser-concurrency", 64, "calls in flight in the browser, shared over the tabs")
 	flag.StringVar(&o.contenders, "contenders", strings.Join(allContenders, ","), "comma-separated contenders")
 	flag.StringVar(&o.transports, "transports", "http1,h2tls", "comma-separated transports")
 	flag.BoolVar(&o.quick, "quick", false, "1 round x 5s, 2s warmup")
@@ -115,7 +124,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	e := &env{o: o, ctx: ctx, rng: rand.New(rand.NewSource(o.seed)), rawFiles: map[string]*os.File{}, cells: map[string]*cell{}}
+	e := &env{o: o, ctx: ctx, rng: rand.New(rand.NewSource(o.seed)), rawFiles: map[string]*os.File{}, cells: map[string]*cell{}, bcells: map[string]*bcell{}}
 	err := e.run()
 	e.cleanup()
 	if err != nil {
@@ -202,6 +211,11 @@ func (e *env) run() error {
 	if err := checkPortsFree(e.neededAddrs(contenders)); err != nil {
 		return err
 	}
+	if e.o.browser {
+		if err := e.checkBrowserPrereqs(); err != nil {
+			return err
+		}
+	}
 	if _, err := exec.LookPath("taskset"); err == nil && runtime.GOOS == "linux" {
 		e.pinned = true
 	}
@@ -248,6 +262,13 @@ func (e *env) run() error {
 	fmt.Println(e.runDir)
 	log.Printf("results: %s (pinning: %v, seed: %d, transport order: %v)", e.runDir, e.pinned, e.o.seed, transports)
 
+	if e.o.browser {
+		if b, err := os.ReadFile(filepath.Join(e.o.webDist, "sizes.json")); err == nil {
+			if err := os.WriteFile(filepath.Join(e.runDir, "sizes.json"), b, 0o644); err != nil {
+				return err
+			}
+		}
+	}
 	cpu := cpuModel()
 	if err := e.writeMeta(webrpcVer, cpu, skipped, contenders, transports, now); err != nil {
 		return err
@@ -281,6 +302,11 @@ func (e *env) run() error {
 			if err := s.preflight(contenders, e); err != nil {
 				return err
 			}
+			if e.o.browser {
+				if err := e.browserPreflight(s, contenders); err != nil {
+					return err
+				}
+			}
 			log.Printf("== %s max: warmup %s", tp, e.o.warmup)
 			for _, c := range contenders {
 				if _, err := s.round(c, "max", e.o.warmup, 0); err != nil {
@@ -299,6 +325,11 @@ func (e *env) run() error {
 					if err := e.save("max", tp, r, res); err != nil {
 						return err
 					}
+				}
+			}
+			if e.o.browser {
+				if err := e.browserMaxPhase(s, contenders); err != nil {
+					return err
 				}
 			}
 			for _, c := range contenders {
@@ -328,6 +359,12 @@ func (e *env) run() error {
 	rate := summary.CommonRate(medians)
 	log.Printf("latency rate = %d req/s (50%% of the lowest median max across all contenders and transports)", rate)
 
+	brate := 0
+	if e.o.browser {
+		brate = e.browserRate(transports, contenders)
+		log.Printf("browser rate = %d req/s (50%% of the lowest median browser max across all contenders and transports)", brate)
+	}
+
 	// Phase 2: open-loop latency at the one common rate.
 	for _, tp := range transports {
 		err := e.withServers(tp, contenders, func(s *session) error {
@@ -351,6 +388,9 @@ func (e *env) run() error {
 					}
 				}
 			}
+			if e.o.browser {
+				return e.browserRatePhase(s, contenders, brate)
+			}
 			return nil
 		})
 		if err != nil {
@@ -368,6 +408,9 @@ func (e *env) run() error {
 	}
 	if contains(contenders, "grpc-web") {
 		s.ContenderNotes = map[string]string{"grpc-web": "driven by the connect-go gRPC-Web client through Envoy to a grpc-go server, not by the official grpc-web browser client"}
+	}
+	if e.o.browser {
+		s.Browser = e.browserSummary(transports, contenders, brate)
 	}
 	s.Charts = buildCharts(s)
 	b, _ := json.MarshalIndent(s, "", "  ")
@@ -550,7 +593,7 @@ func (e *env) withServers(tp string, contenders []string, fn func(*session) erro
 			continue
 		}
 		a := "127.0.0.1:" + strconv.Itoa(basePort+len(s.addrs))
-		p, err := e.start(srv+"-"+tp, "bin/"+srv, "-addr", a, "-transport", tp, "-gzip")
+		p, err := e.start(srv+"-"+tp, "bin/"+srv, "-addr", a, "-transport", tp, "-gzip", "-static", e.o.webDist)
 		if err != nil {
 			return err
 		}
@@ -840,8 +883,9 @@ func (e *env) writeMeta(webrpcVer, cpu string, skipped, contenders, transports [
 		"pinning": e.pinned, "skipped": skipped, "contenders": contenders,
 		"rounds": e.o.rounds, "duration_s": e.o.duration.Seconds(),
 		"warmup_s": e.o.warmup.Seconds(), "concurrency": e.o.concurrency, "conns": e.o.conns, "quick": e.o.quick,
-		"compression": "http gzip on every contender",
-		"seed":        e.o.seed, "transport_order": transports,
+		"compression": "http gzip on every contender", "browser": e.o.browser,
+		"browser_tabs": e.o.browserTabs, "browser_concurrency": e.o.browserConcurrency,
+		"seed": e.o.seed, "transport_order": transports,
 		"started": started.Format(time.RFC3339),
 	}
 	if !e.pinned {

@@ -92,6 +92,7 @@ type Summary struct {
 	Seed           int64             `json:"seed"`
 	Skipped        []string          `json:"skipped,omitempty"`
 	Results        []Result          `json:"results"`
+	Browser        *Browser          `json:"browser,omitempty"`
 	Charts         []Chart           `json:"charts"`
 }
 
@@ -164,6 +165,57 @@ func FormatUS(v float64) string {
 		return fmt.Sprintf("%.1f µs", v)
 	}
 	return fmt.Sprintf("%.0f µs", v)
+}
+
+// Browser round checks: a paced browser round is flagged below this share of the target rate or above this dispatch lag p99.
+const (
+	BrowserMinAchieved      = 0.97
+	BrowserMaxDispatchLagMs = 5.0
+)
+
+// BrowserResult is one contender on one transport, measured in headless Chromium against the Go server (Envoy for grpc-web).
+type BrowserResult struct {
+	Contender        string `json:"contender"`
+	Transport        string `json:"transport"`
+	MaxRPS           Stat   `json:"max_rps"`
+	P50ms            Stat   `json:"p50_ms"`
+	P90ms            Stat   `json:"p90_ms"`
+	P99ms            Stat   `json:"p99_ms"`
+	AchievedRPS      Stat   `json:"achieved_rps"`
+	DispatchLagP99ms Stat   `json:"dispatch_lag_p99_ms"`
+	// ServerCPUUSPerReq is server CPU over completed calls in the max rounds.
+	ServerCPUUSPerReq Stat `json:"server_cpu_us_per_req"`
+	// Utilization is the common browser rate over this contender's own median browser max on this transport.
+	Utilization   float64  `json:"utilization"`
+	Errors        int64    `json:"errors"`
+	FlaggedRounds int      `json:"flagged_rounds"`
+	FlagReasons   []string `json:"flag_reasons,omitempty"`
+}
+
+// CodecOp is one browser encode/decode op, median microseconds per call.
+type CodecOp struct {
+	Name          string  `json:"name"`
+	EncodeUS      float64 `json:"encode_us"`
+	DecodeUS      float64 `json:"decode_us"`
+	DecodeReturns string  `json:"decode_returns,omitempty"`
+}
+
+// BundleSize is what a browser downloads for one contender, gzipped: the page plus its script, and the client code alone.
+type BundleSize struct {
+	Contender        string `json:"contender"`
+	ShippedGzipBytes int64  `json:"shipped_gzip_bytes"`
+	ClientGzipBytes  int64  `json:"client_gzip_bytes"`
+}
+
+// Browser is the headline section: calls made by real Chromium.
+type Browser struct {
+	Chromium    string          `json:"chromium"`
+	Tabs        int             `json:"tabs"`
+	Concurrency int             `json:"concurrency"`
+	Rate        int             `json:"rate_rps"`
+	Results     []BrowserResult `json:"results"`
+	Codec       []CodecOp       `json:"codec,omitempty"`
+	Bundles     []BundleSize    `json:"bundles,omitempty"`
 }
 
 // MinRounds is the least number of rounds a result needs to be published as final.

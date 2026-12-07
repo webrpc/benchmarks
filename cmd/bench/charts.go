@@ -104,11 +104,119 @@ func buildCharts(s summary.Summary) []summary.Chart {
 		for _, k := range sortedKeys(s.ContenderNotes) {
 			charts[i].Notes = append(charts[i].Notes, k+": "+s.ContenderNotes[k]+".")
 		}
+	}
+	// The browser charts are the headline, so they come first; codec and bundle sizes close the page.
+	if b := s.Browser; b != nil {
+		charts = append(append(browserCharts(s, b), charts...), codecChart(b), bundleChart(b))
+	}
+	for i := range charts {
 		if s.Preliminary {
 			charts[i].Sub += fmt.Sprintf(" · preliminary, n=%d", s.Rounds)
 		}
 	}
 	return charts
+}
+
+func browserCharts(s summary.Summary, b *summary.Browser) []summary.Chart {
+	var out []summary.Chart
+	var transports []string
+	for _, t := range []string{"http1", "h2tls"} {
+		for _, r := range b.Results {
+			if r.Transport == t {
+				transports = append(transports, t)
+				break
+			}
+		}
+	}
+	// Browser results reuse the Go chart rows.
+	pick := func(tp string) []summary.Result {
+		var rs []summary.Result
+		for _, r := range b.Results {
+			if r.Transport == tp {
+				rs = append(rs, summary.Result{Contender: r.Contender, Transport: tp, E2ERPS: r.MaxRPS, P50ms: r.P50ms, P99ms: r.P99ms, Utilization: r.Utilization})
+			}
+		}
+		return rs
+	}
+	conns := func(tp string) string {
+		return fmt.Sprintf("%s, %d calls in flight, %d tab(s), %d connection(s), gzip", b.Chromium, b.Concurrency, b.Tabs, s.Conns[tp])
+	}
+	note := "grpc-web is the official grpc-web client through Envoy."
+	latency := func(title string, get func(summary.Result) summary.Stat) {
+		for _, tp := range transports {
+			c := statChart(title+", "+transportTitle[tp], fmt.Sprintf("open loop at %d req/s, the same rate for every contender and transport, %s, lower is better", b.Rate, conns(tp)), pick(tp), statOpts{
+				get: get, format: summary.FormatMs, dropFlagged: true,
+				amount: func(r summary.Result, st summary.Stat) string {
+					return fmt.Sprintf("%s · %.0f%% of max", summary.FormatMs(st.Median), r.Utilization*100)
+				},
+			})
+			c.Notes = append(c.Notes, "% of max: the common rate over this contender's own median browser max. Flagged pairs are left out.", note)
+			out = append(out, c)
+		}
+	}
+	latency("Browser p50 latency", func(r summary.Result) summary.Stat { return r.P50ms })
+	latency("Browser p99 latency", func(r summary.Result) summary.Stat { return r.P99ms })
+	for _, tp := range transports {
+		c := statChart("Browser max req/s, "+transportTitle[tp], "closed loop, "+conns(tp)+", higher is better", pick(tp), statOpts{
+			higherBetter: true, get: func(r summary.Result) summary.Stat { return r.E2ERPS }, format: summary.FormatRPS,
+		})
+		c.Notes = append(c.Notes, note)
+		out = append(out, c)
+	}
+	return out
+}
+
+// shortOp is the part of a codec op name before its parenthesis.
+func shortOp(n string) string {
+	if i := strings.Index(n, " ("); i > 0 {
+		return n[:i]
+	}
+	return n
+}
+
+func codecChart(b *summary.Browser) summary.Chart {
+	c := summary.Chart{
+		Title: "Browser codec: encode and decode of one response (µs, lower is better)",
+		Sub:   fmt.Sprintf("%s, median of the codec rounds, no network", b.Chromium),
+		Notes: []string{
+			"json is webrpc's, REST's and grpc-gateway's client: it returns the plain parsed object, not a typed message.",
+			"Other ops build typed messages, so compare decodes with that in mind.",
+		},
+	}
+	var top float64
+	for _, o := range b.Codec {
+		top = max(top, o.EncodeUS, o.DecodeUS)
+	}
+	for _, o := range b.Codec {
+		own := strings.HasPrefix(o.Name, "json")
+		for _, v := range []struct {
+			what string
+			us   float64
+		}{{"encode", o.EncodeUS}, {"decode", o.DecodeUS}} {
+			c.Bars = append(c.Bars, summary.Bar{Label: shortOp(o.Name) + " " + v.what, Value: round1(v.us / top * 100), Amount: summary.FormatUS(v.us), Own: own})
+		}
+	}
+	return c
+}
+
+func bundleChart(b *summary.Browser) summary.Chart {
+	c := summary.Chart{
+		Title: "Browser client size, gzipped (lower is better)",
+		Sub:   "shipped = bench page + the contender's script; client only = its client code without the harness",
+		Notes: []string{"Each size is a bundle measured on its own; sizes are never subtracted."},
+	}
+	bs := append([]summary.BundleSize(nil), b.Bundles...)
+	sort.SliceStable(bs, func(i, j int) bool { return bs[i].ShippedGzipBytes < bs[j].ShippedGzipBytes })
+	var top float64
+	for _, x := range bs {
+		top = max(top, float64(x.ShippedGzipBytes))
+	}
+	for _, x := range bs {
+		c.Bars = append(c.Bars,
+			summary.Bar{Label: x.Contender + " shipped", Value: round1(float64(x.ShippedGzipBytes) / top * 100), Amount: summary.FormatBytes(x.ShippedGzipBytes), Own: own(x.Contender)},
+			summary.Bar{Label: x.Contender + " client only", Value: round1(float64(x.ClientGzipBytes) / top * 100), Amount: summary.FormatBytes(x.ClientGzipBytes), Own: own(x.Contender)})
+	}
+	return c
 }
 
 func sortedKeys(m map[string]string) []string {
