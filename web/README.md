@@ -33,6 +33,10 @@ Open `bench.html?client=<contender>` (optionally `&base=<api origin>`) or `bench
   that is verified after the batch, and each op's output is deep-checked against the fixture first.
   Result: `{crossOriginIsolated, rounds, warmupMs, minBatchMs, shortBatches, ops}` where
   `ops[name] = {encode, decode}` and each is `{medianUs, minUs, maxUs, samplesUs, batchSize}`.
+  Result also has `seed` (replays the round order), `userAgent`, `chromiumVersion`, `typedDecodeNote`, and per
+  op `decodeReturns` (`plain-object` or `typed-message`). webrpc's TS client really does `JSON.parse` and
+  returns the plain object, so the json op is not typed; do not compare it with typed decodes without saying so.
+- `ready` rejects, and `runCodec` throws, when the page is not `crossOriginIsolated`: timers would be coarse.
 - `lastError`: first error message seen.
 
 ## `dist/sizes.json`
@@ -45,9 +49,26 @@ Bytes. Gzip is level 9, measured on each bundle on its own; sizes are never subt
   needs, no harness, fixture loading or validation helpers), `{minBytes, gzipBytes}`.
 - `contenders.<name>.script`: `<name>.js` as served (harness + client), `{minBytes, gzipBytes}`.
 - `contenders.<name>.shippedGzipBytes`: `page.gzipBytes + script.gzipBytes`, what the browser downloads.
+  This is the headline size; `client` is secondary.
+- Each contender has its own client module, so a bundle carries only its protocol (no gRPC-Web transport in
+  Connect JSON, no binary path in Twirp JSON). The `google/api/annotations` descriptor stays: stubbing it broke the protobuf-es clients at load..
+  `connect-web` itself still bundles both Connect codecs, which a contender cannot avoid.
 - `codec`: `codec.js`; a benchmark bundle, not a shipped size.
 
 ## Smoke
 
-`node smoke.mjs [contender ...]` after `pnpm build` and `go build -o bin/ ./servers/...`.
-`grpc-web` is skipped until the Envoy same-origin path exists.
+`node smoke.mjs [--base <envoy origin>] [contender ...]` after `pnpm build` and `go build -o bin/ ./servers/...`.
+`grpc-web` is skipped unless `--base` names Envoy's origin (`http://127.0.0.1:18080` or `https://127.0.0.1:18443`).
+
+## Runner
+
+```
+node runner.mjs --url 'https://127.0.0.1:8443/bench/bench.html?client=rest' --mode max|rate|codec \
+  --duration-ms 5000 --concurrency 6 --rate 200 --tabs 1 --warmup-calls 100 --out result.json
+```
+
+Headless Chromium, HTTPS errors ignored (self-signed certs), timer-throttling flags on. One JSON object on
+stdout; `--out` gets the full result (raw latencies, every codec round). `max` splits the concurrency over
+`--tabs` and sums completed calls; `rate` splits the rate and merges latencies into p50/p90/p99 (from the
+intended start). It records the Chromium version and `crossOriginIsolated`, and exits 1 if `validate()`
+fails, a tab is not isolated, or errors exceed 0.1%. Chromium's own connection limits apply.

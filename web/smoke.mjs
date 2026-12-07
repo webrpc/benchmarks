@@ -1,5 +1,5 @@
 // Smoke check: every contender page against its server, on both transports, in headless Chromium.
-// Usage: node web/smoke.mjs [contender ...]   (run `pnpm -C web build` and `go build -o bin/ ./servers/...` first)
+// Usage: node web/smoke.mjs [--base <envoy origin>] [contender ...]   (run `pnpm -C web build` and `go build -o bin/ ./servers/...` first)
 //
 // Per contender and transport it asserts: cross-origin isolation, the decoded response equals the fixture,
 // no errors or timeouts, the open-loop run kept >= 95% of its target rate, and the RPC request itself
@@ -27,13 +27,21 @@ const contenders = {
   "twirp-json": rpc("twirp", "/twirp/timeline.v1.Timeline/GetTimeline"),
   "twirp-proto": rpc("twirp", "/twirp/timeline.v1.Timeline/GetTimeline"),
 };
-// grpc-web needs Envoy's grpc_web filter on the page's own origin; track B adds that path.
-const skipped = { "grpc-web": "pending the Envoy same-origin path (track B)" };
+// grpc-web needs Envoy's grpc_web filter on the page's own origin. Envoy serves /bench/ on 18080 (http1) and
+// 18443 (h2tls); pass one of them as --base to check grpc-web against it. Without --base it is skipped.
+const envoyPath = "/timeline.v1.Timeline/GetTimeline";
+const args = process.argv.slice(2);
+const baseAt = args.indexOf("--base");
+const base = baseAt >= 0 ? args.splice(baseAt, 2)[1]?.replace(/\/$/, "") : undefined;
+if (baseAt >= 0 && !base) throw new Error("--base needs an origin, e.g. http://127.0.0.1:18080");
+const skipped = base ? {} : { "grpc-web": "needs --base <envoy origin> (Envoy same-origin path)" };
 
 const transports = ["http1", "h2tls"];
-const only = process.argv.slice(2);
+const only = args;
 const names = Object.keys(contenders).filter((n) => !only.length || only.includes(n));
 const skipNames = Object.keys(skipped).filter((n) => !only.length || only.includes(n));
+// With --base, grpc-web runs once against Envoy, whose transport follows the origin's scheme.
+const external = base && (!only.length || only.includes("grpc-web")) ? [{ name: "grpc-web", transport: base.startsWith("https") ? "h2tls" : "http1" }] : [];
 
 const CONCURRENCY = 6; // Chromium's HTTP/1.1 per-host connection limit
 const TARGET_RATE = 200;
@@ -77,12 +85,14 @@ const browser = await chromium.launch();
 const rows = [];
 let failed = 0;
 
-for (const transport of transports) {
-  for (const name of names) {
+const jobs = [...transports.flatMap((transport) => names.map((name) => ({ name, transport }))), ...external];
+{
+  for (const { name, transport } of jobs) {
     const row = { name, transport };
     rows.push(row);
-    const { bin, path } = contenders[name];
-    const { proc, origin } = await start(bin, transport);
+    const isExternal = external.some((e) => e.name === name && e.transport === transport && name === "grpc-web");
+    const path = isExternal ? envoyPath : contenders[name].path;
+    const { proc, origin } = isExternal ? { proc: { kill() {} }, origin: base } : await start(contenders[name].bin, transport);
     const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
     try {
       await waitReady(ctx, origin);
@@ -139,7 +149,8 @@ for (const transport of transports) {
       if (rate.achievedRate < 0.95 * TARGET_RATE) problems.push(`achieved rate ${rate.achievedRate.toFixed(1)}/s < 95% of ${TARGET_RATE}`);
       if (!protos.length) problems.push("no resource timing entry for the RPC request");
       else if (protos.some((p) => p !== wantProto)) problems.push(`protocol ${[...new Set(protos)]}, want ${wantProto}`);
-      if (encoding !== "gzip") problems.push(`content-encoding ${encoding}, want gzip`);
+      // Envoy's gzip is its own setting, not this repo's -gzip flag.
+      if (!isExternal && encoding !== "gzip") problems.push(`content-encoding ${encoding}, want gzip`);
       row.ok = problems.length === 0;
       row.problems = problems.join("; ");
     } catch (e) {
@@ -188,7 +199,7 @@ if (!only.length) {
   }
 }
 
-console.log("grpc-web via Envoy is not exercised here: it needs the same-origin Envoy path (track B)");
+if (!external.length) console.log("grpc-web via Envoy not exercised: pass --base <envoy origin> once Envoy runs");
 await browser.close();
 if (!existsSync(resolve(root, "web/dist/sizes.json"))) failed++;
 process.exit(failed ? 1 : 0);

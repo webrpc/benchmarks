@@ -91,16 +91,25 @@ export interface Stat {
 export interface CodecOp {
   encode: Stat;
   decode: Stat;
+  // What decode returns: a plain JSON object (JSON.parse) or a typed message class instance.
+  decodeReturns: "plain-object" | "typed-message";
 }
 
 export interface CodecOptions {
   warmupMs?: number;
   rounds?: number;
   minBatchMs?: number;
+  // Seeds the per-round shuffle; defaults to a random value, always recorded in the result.
+  seed?: number;
 }
 
 export interface CodecResult {
   crossOriginIsolated: boolean;
+  seed: number;
+  userAgent: string;
+  chromiumVersion: string;
+  // States which ops decode to plain objects and which to typed messages, so readers compare like with like.
+  typedDecodeNote: string;
   rounds: number;
   warmupMs: number;
   minBatchMs: number;

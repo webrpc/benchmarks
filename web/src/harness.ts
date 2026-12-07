@@ -11,7 +11,7 @@ import type {
   WarmupOptions,
   WarmupResult,
 } from "./types";
-import { baseUrl, text } from "./fixture";
+import { baseUrl, requireIsolation, text } from "./fixture";
 import { fromJson } from "./view";
 
 const timeoutReason = new DOMException("call timed out", "TimeoutError");
@@ -136,9 +136,12 @@ export function install(create: CreateClient): void {
     });
 
   const bench: Bench = {
-    ready: Promise.resolve(create(baseUrl())).then((c) => {
-      client = c;
-    }),
+    ready: Promise.resolve()
+      .then(requireIsolation)
+      .then(() => create(baseUrl()))
+      .then((c) => {
+        client = c;
+      }),
 
     // All workers start their first call in the same tick, so up to `concurrency` connections open together.
     async warmup({ calls, concurrency }: WarmupOptions): Promise<WarmupResult> {

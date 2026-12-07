@@ -13,3 +13,10 @@ export function check(tweets: number, firstAuthor: string | undefined): void {
 export function baseUrl(): string {
   return new URLSearchParams(location.search).get("base") ?? location.origin;
 }
+
+// Timers below 5 us only exist when the page is cross-origin isolated; coarse timers would corrupt every result.
+export function requireIsolation(): void {
+  if (!self.crossOriginIsolated) {
+    throw new Error("page is not crossOriginIsolated: performance.now() is coarse; serve /bench/ with COOP/COEP");
+  }
+}

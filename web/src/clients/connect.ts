@@ -1,22 +1,15 @@
-import { createClient } from "@connectrpc/connect";
-import { createConnectTransport, createGrpcWebTransport } from "@connectrpc/connect-web";
-import { fromBinary } from "@bufbuild/protobuf";
-import { Timeline, TimelineRequestSchema } from "../../gen/es/timeline_pb";
-import { bytes, check } from "../fixture";
+import { createClient, type Transport } from "@connectrpc/connect";
+import { Timeline, type TimelineRequest } from "../../gen/es/timeline_pb";
+import { check } from "../fixture";
 import type { CreateClient } from "../types";
 import { fromEs } from "../view";
 
-type Kind = "connect-json" | "connect-proto" | "connect-grpcweb";
-
-export function connectClient(kind: Kind): CreateClient {
+// The transport is built by each contender's own module, so a bundle only carries the protocol it uses.
+// loadRequest decodes the request fixture in the contender's own format, so no other codec is bundled.
+export function connectClient(makeTransport: (baseUrl: string) => Transport, loadRequest: () => Promise<TimelineRequest>): CreateClient {
   return async (baseUrl) => {
-    const req = fromBinary(TimelineRequestSchema, await bytes("request.bin"));
-    const fetchFn: typeof fetch = (i, init) => fetch(i, init);
-    const transport =
-      kind === "connect-grpcweb"
-        ? createGrpcWebTransport({ baseUrl, fetch: fetchFn })
-        : createConnectTransport({ baseUrl, useBinaryFormat: kind === "connect-proto", fetch: fetchFn });
-    const client = createClient(Timeline, transport);
+    const req = await loadRequest();
+    const client = createClient(Timeline, makeTransport(baseUrl));
     return {
       async call(signal) {
         const res = await client.getTimeline(req, { signal });
@@ -28,3 +21,5 @@ export function connectClient(kind: Kind): CreateClient {
     };
   };
 }
+
+export const fetchFn: typeof fetch = (i, init) => fetch(i, init);

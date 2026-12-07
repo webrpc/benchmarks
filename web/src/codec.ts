@@ -1,7 +1,7 @@
 import { fromBinary, fromJson as esFromJson, fromJsonString, toBinary, toJson, toJsonString } from "@bufbuild/protobuf";
 import { TimelineResponseSchema as Schema } from "../gen/es/timeline_pb";
 import { TimelineResponse as GpbResponse } from "../gen/grpcweb/timeline_pb";
-import { bytes, text } from "./fixture";
+import { bytes, requireIsolation, text } from "./fixture";
 import type { Bench, CodecOp, CodecOptions, CodecResult, Stat, View } from "./types";
 import { fromEs, fromGpb, fromJson, touch } from "./view";
 
@@ -23,6 +23,7 @@ interface Op {
   encodedView: (out: string | Uint8Array) => View;
   decodedView: (out: unknown) => View;
   decodeTouch: (out: unknown) => number;
+  decodeReturns: CodecOp["decodeReturns"];
 }
 
 // One timed function: either the encode or the decode direction of an op.
@@ -37,9 +38,21 @@ interface Fn {
 const bytesOrLen = (o: unknown) => (o as { length: number }).length;
 const esTouch = (o: unknown) => touch(o as View);
 
-function shuffle<T>(a: T[]): T[] {
+// mulberry32: a small seeded PRNG so a run's round order can be replayed from its recorded seed.
+function prng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function shuffle<T>(a: T[], rand: () => number): T[] {
   for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rand() * (i + 1));
     [a[i], a[j]] = [a[j], a[i]];
   }
   return a;
@@ -63,8 +76,10 @@ function batch(f: Fn, n: number): { ms: number; acc: number } {
 }
 
 const bench: Bench = {
-  ready: ready.then(() => {}),
-  async runCodec({ warmupMs = 1000, rounds = 7, minBatchMs = 20 }: CodecOptions = {}): Promise<CodecResult> {
+  ready: Promise.resolve().then(requireIsolation).then(() => ready).then(() => {}),
+  async runCodec({ warmupMs = 1000, rounds = 7, minBatchMs = 20, seed = (Math.random() * 2 ** 32) >>> 0 }: CodecOptions = {}): Promise<CodecResult> {
+    requireIsolation();
+    const rand = prng(seed);
     const { jsonText, pjText, bin } = await ready;
     const want = fromJson(JSON.parse(jsonText));
     const wantJson = JSON.stringify(want);
@@ -80,6 +95,7 @@ const bench: Bench = {
         encodedView: (o) => fromJson(JSON.parse(o as string)),
         decodedView: (o) => fromJson(o as Parameters<typeof fromJson>[0]),
         decodeTouch: (o) => esTouch(o),
+        decodeReturns: "plain-object",
       },
       {
         name: "protobuf-es binary (toBinary/fromBinary)",
@@ -88,6 +104,7 @@ const bench: Bench = {
         encodedView: (o) => fromEs(fromBinary(Schema, o as Uint8Array)),
         decodedView: (o) => fromEs(o as typeof msg),
         decodeTouch: (o) => (o as typeof msg).tweets.length + (o as typeof msg).nextCursor.length,
+        decodeReturns: "typed-message",
       },
       {
         name: "protobuf-es json (toJsonString/fromJsonString)",
@@ -96,6 +113,7 @@ const bench: Bench = {
         encodedView: (o) => fromEs(fromJsonString(Schema, o as string)),
         decodedView: (o) => fromEs(o as typeof msg),
         decodeTouch: (o) => (o as typeof msg).tweets.length + (o as typeof msg).nextCursor.length,
+        decodeReturns: "typed-message",
       },
       {
         // The exact composition the Twirp client uses for JSON bodies.
@@ -105,6 +123,7 @@ const bench: Bench = {
         encodedView: (o) => fromEs(esFromJson(Schema, JSON.parse(o as string))),
         decodedView: (o) => fromEs(o as typeof msg),
         decodeTouch: (o) => (o as typeof msg).tweets.length + (o as typeof msg).nextCursor.length,
+        decodeReturns: "typed-message",
       },
       {
         name: "google-protobuf binary (serializeBinary/deserializeBinary)",
@@ -113,6 +132,7 @@ const bench: Bench = {
         encodedView: (o) => fromGpb(GpbResponse.deserializeBinary(o as Uint8Array)),
         decodedView: (o) => fromGpb(o as GpbResponse),
         decodeTouch: (o) => (o as GpbResponse).getTweetsList().length + (o as GpbResponse).getNextCursor().length,
+        decodeReturns: "typed-message",
       },
     ];
 
@@ -147,7 +167,7 @@ const bench: Bench = {
     const samples = new Map<Fn, number[]>(fns.map((f) => [f, []]));
     let shortBatches = 0;
     for (let r = 0; r < rounds; r++) {
-      for (const f of shuffle([...fns])) {
+      for (const f of shuffle([...fns], rand)) {
         const n = size.get(f)!;
         const { ms, acc } = batch(f, n);
         if (acc !== n * f.expected) throw new Error(`${f.op.name} ${f.dir}: output checksum drifted`);
@@ -166,9 +186,23 @@ const bench: Bench = {
       out[op.name] = {
         encode: stat(fns.find((f) => f.op === op && f.dir === "encode")!),
         decode: stat(fns.find((f) => f.op === op && f.dir === "decode")!),
+        decodeReturns: op.decodeReturns,
       };
     }
-    return { crossOriginIsolated: self.crossOriginIsolated, rounds, warmupMs, minBatchMs, shortBatches, ops: out };
+    const brand = navigator.userAgent.match(/(?:Headless)?Chrome\/([\d.]+)/);
+    return {
+      crossOriginIsolated: self.crossOriginIsolated,
+      seed,
+      userAgent: navigator.userAgent,
+      chromiumVersion: brand?.[1] ?? "unknown",
+      typedDecodeNote:
+        "webrpc's TypeScript client JSON.parses the body and returns the plain object, so the json ops return plain objects; the protobuf-es and google-protobuf ops return typed message instances. The twirp json op builds a typed message from JSON.",
+      rounds,
+      warmupMs,
+      minBatchMs,
+      shortBatches,
+      ops: out,
+    };
   },
 };
 window.bench = bench;

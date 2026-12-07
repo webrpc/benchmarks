@@ -4,7 +4,8 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
-    "smoke": "node smoke.mjs"
+    "smoke": "node smoke.mjs",
+    "runner": "node runner.mjs"
   },
   "dependencies": {
     "@bufbuild/protobuf": "^2.17.0",
