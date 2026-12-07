@@ -1,5 +1,105 @@
 # webrpc benchmarks
 
+These benchmarks are web-first. They measure one thing: a web app calling its API from the browser. Service-to-service (server to server) calls are out of scope.
+
+## Setup
+
+Every framework serves the same timeline API from one Go server. The browser loads the bench page from that same origin, so there is no CORS preflight.
+
+```
+ Headless Chromium (Playwright)                      Go server, one per framework
+┌─────────────────────────────────────┐            ┌──────────────────────────────┐
+│ /bench/bench.html?client=<name>     │            │ static: /bench/ (same origin)│
+│                                     │  HTTP/1.1  │                              │
+│ Worker ── schedules each call ──┐   │  (≤6 conn) │ generated handler            │
+│                                 ▼   │ ─────────▶ │   decode request             │
+│ framework's TS client               │ HTTP/2+TLS │   build fixture response     │
+│   encode request (JSON or proto)    │  (1 conn)  │   encode response            │
+│   fetch()                           │ ◀───────── │ gzip if the client asks      │
+│   decode response                   │            └──────────────────────────────┘
+│ latency = done − intended start     │
+└─────────────────────────────────────┘
+        gRPC-Web only:  Chromium ──▶ Envoy (grpc_web filter) ──h2c──▶ Go gRPC server
+```
+
+Each framework runs its own generated or official client:
+
+| Contender | Browser client | Wire format |
+|---|---|---|
+| webrpc (json), (json/v2), (sonic) | webrpc-gen TypeScript client | JSON |
+| REST, grpc-gateway | hand-written `fetch` | JSON |
+| Connect (json / proto / gRPC-Web) | `@connectrpc/connect-web` | JSON / protobuf / gRPC-Web |
+| Twirp (json / proto) | Twirp client on protobuf-es | JSON / protobuf |
+| gRPC-Web | official `grpc-web` + google-protobuf, via Envoy | gRPC-Web |
+
+What each number means:
+
+1. **Browser end to end:** a call starts at its scheduled time and ends when the decoded response is in JS. It covers encode, network, server and decode. The runner for this is not built yet, so no browser latency is published below.
+2. **Browser codec:** encode and decode of one response in Chromium, without the network.
+3. **Bundle size:** what each client adds to the page, minified and gzipped.
+4. **Server cost:** a Go load generator replaces the browser to push each server to its maximum req/s. It shows how much traffic one server handles, not what a user feels.
+
+## Results
+
+Preliminary: a quick local run, 1 round × 5 s. The full run (10 rounds × 10 s on CI, x86_64 and arm64) and the headless-Chromium load test are not published yet.
+
+**Device:** MacBook Pro, Apple M4 Pro (8 performance + 4 efficiency cores), 24 GB, macOS 26.7.3. Go 1.27.4, Chromium (Playwright), webrpc-gen v0.53.0. Nothing pinned: servers and loadgen share all cores.
+
+**Payload:** one mid-sized timeline response, 13.9 KB JSON or 6.7 KB protobuf (3.4 KB gzipped either way).
+
+### Throughput and latency (Go client)
+
+Max requests per second at 64 concurrent calls. Latency is p50 / p99 at a fixed 2,485 req/s over HTTP/2 + TLS.
+
+| Contender | HTTP/1.1 req/s | HTTP/2 + TLS req/s | p50 ms | p99 ms |
+|---|---:|---:|---:|---:|
+| webrpc (json) | 17,992 | 10,087 | 0.27 | 0.62 |
+| webrpc (json/v2) | 17,952 | 9,920 | 0.28 | 0.72 |
+| **webrpc (sonic)** | **45,780** | 18,220 | 0.23 | 0.50 |
+| REST | 19,420 | 10,263 | 0.27 | 0.61 |
+| grpc-gateway | 7,757 | 4,970 | 1.27 | 19.94 |
+| gRPC-Web (Envoy) | 29,463 | **19,272** | 0.27 | 0.67 |
+| Connect (json) | 12,566 | 9,581 | 0.44 | 1.34 |
+| Connect (proto) | 37,061 | 19,186 | 0.19 | 0.44 |
+| Connect (gRPC-Web) | 32,919 | 15,785 | 0.21 | 0.50 |
+| Twirp (json) | 8,412 | 5,717 | 0.60 | 1.44 |
+| Twirp (proto) | 26,156 | 14,454 | 0.19 | 0.44 |
+
+- The Go client opens one HTTP/1.1 connection per concurrent call (64). Chrome opens at most 6 per host, so HTTP/1.1 numbers here are higher than a browser could reach.
+- Over HTTP/2, both Chrome and this client use one connection per origin.
+- HTTP/1.1 latency is left out: several rounds missed their send schedule on this unpinned Mac.
+
+### Encode / decode, one response (µs, median)
+
+| Contender | Go server: encode | Go server: decode | Browser: encode | Browser: decode |
+|---|---:|---:|---:|---:|
+| webrpc (json), REST | 19.8 | 45.0 | **5.4** | **12.9** |
+| webrpc (json/v2) | 19.9 | 45.5 | **5.4** | **12.9** |
+| webrpc (sonic) | 19.3 | 20.1 | **5.4** | **12.9** |
+| Connect (proto), Twirp (proto) | **8.0** | **13.8** | 32.3 | 31.8 |
+| gRPC-Web, Connect (gRPC-Web) | **8.0** | **13.8** | 186.5 ¹ | 56.3 ¹ |
+| Connect (json) | 67.5 | 114.6 | 42.0 | 101.0 |
+| Twirp (json) | 67.5 | 114.6 | 42.2 | 62.3 |
+| grpc-gateway | 67.5 | 114.6 | 5.4 | 12.9 |
+
+- Go server: `encoding/json` v1 and v2, sonic, protobuf-go and protojson.
+- Browser: `JSON.stringify` / `JSON.parse` for webrpc, REST and grpc-gateway; protobuf-es for Connect and Twirp.
+- ¹ The official gRPC-Web client uses google-protobuf. Connect (gRPC-Web) uses protobuf-es: 32.3 / 31.8.
+- All three webrpc variants ship the same TypeScript client, so their browser numbers are one measurement.
+- Browser numbers: Chromium, median of 7 randomized rounds, checksum-verified, full timer resolution.
+
+### Browser client size
+
+Client code only, without the shared page harness.
+
+| Contender | Minified | Gzipped |
+|---|---:|---:|
+| REST, grpc-gateway (hand-written `fetch`) | 0.5 KB | 0.4 KB |
+| **webrpc** (all three) | 6.9 KB | **2.0 KB** |
+| Twirp (json / proto) | 105 KB | 29.0 KB |
+| Connect (json / proto / gRPC-Web) | 131 KB | 36.3 KB |
+| gRPC-Web | 507 KB | 72.1 KB |
+
 ## Method
 
 Each contender is a Go server and a Go client that speak HTTP + JSON or protobuf, driven the way a browser would.
