@@ -30,6 +30,7 @@ const (
 	envoyHTTP1Addr  = "127.0.0.1:18080"
 	envoyH2TLSAddr  = "127.0.0.1:18443"
 	envoyAdminAddr  = "127.0.0.1:19901"
+	staticAddr      = "127.0.0.1:19091" // serves web/dist for the Envoy same-origin bench page
 	basePort        = 18100
 	readyTimeout    = 20 * time.Second
 )
@@ -40,7 +41,8 @@ var allContenders = []string{"webrpc-jsonv1", "webrpc-jsonv2", "webrpc-sonic", "
 type opts struct {
 	rounds                 int
 	duration, warmup       time.Duration
-	concurrency            int
+	concurrency, conns     int
+	webDist                string
 	contenders, transports string
 	quick                  bool
 	out                    string
@@ -71,6 +73,7 @@ func (p *proc) kill() {
 // cell collects every round of one contender on one transport.
 type cell struct {
 	maxRPS, maxLG, maxSrv      []float64
+	maxSrvUS, rateSrvUS        []float64
 	rateLG, rateSrv            []float64
 	p50, p90, p99, achieved    []float64
 	lag                        []float64
@@ -98,8 +101,9 @@ func main() {
 	flag.IntVar(&o.rounds, "rounds", 10, "measurement rounds per mode")
 	flag.DurationVar(&o.duration, "duration", 10*time.Second, "length of each measured run")
 	flag.DurationVar(&o.warmup, "warmup", 10*time.Second, "warmup per contender")
-	flag.IntVar(&o.concurrency, "concurrency", 64, "concurrent calls: h2tls shares one connection, http1 uses one connection per call")
-	flag.IntVar(&o.concurrency, "conns", 64, "alias of -concurrency")
+	flag.IntVar(&o.concurrency, "concurrency", 64, "calls in flight; on http1 the ones above -conns queue for a connection, as in Chrome")
+	flag.IntVar(&o.conns, "conns", loadgen.ChromeConnsPerHost, "http1 connections per host (Chrome: 6); h2tls always uses 1")
+	flag.StringVar(&o.webDist, "web-dist", "web/dist", "directory Envoy serves under /bench/ (same-origin bench page)")
 	flag.StringVar(&o.contenders, "contenders", strings.Join(allContenders, ","), "comma-separated contenders")
 	flag.StringVar(&o.transports, "transports", "http1,h2tls", "comma-separated transports")
 	flag.BoolVar(&o.quick, "quick", false, "1 round x 5s, 2s warmup")
@@ -170,7 +174,7 @@ func (e *env) neededAddrs(contenders []string) []string {
 	servers := map[string]bool{}
 	for _, c := range contenders {
 		if c == "grpc-web" {
-			addrs = append(addrs, grpcBackendAddr, envoyHTTP1Addr, envoyH2TLSAddr, envoyAdminAddr)
+			addrs = append(addrs, grpcBackendAddr, envoyHTTP1Addr, envoyH2TLSAddr, envoyAdminAddr, staticAddr)
 			continue
 		}
 		if s := serverOf(c); !servers[s] {
@@ -216,7 +220,7 @@ func (e *env) run() error {
 		}
 	}
 	log.Print("building")
-	for _, c := range []string{"webrpc-jsonv1", "webrpc-jsonv2", "webrpc-sonic", "rest", "grpc-gateway", "grpc", "connect", "twirp"} {
+	for _, c := range []string{"webrpc-jsonv1", "webrpc-jsonv2", "webrpc-sonic", "rest", "grpc-gateway", "grpc", "connect", "twirp", "static"} {
 		if out, err := exec.Command("go", "build", "-o", "bin/"+c, "./servers/"+c).CombinedOutput(); err != nil {
 			return fmt.Errorf("build %s: %v\n%s", c, err, out)
 		}
@@ -259,6 +263,11 @@ func (e *env) run() error {
 			return err
 		}
 		e.globals = append(e.globals, p)
+		p, err = e.start("static", "bin/static", "-addr", staticAddr, "-static", e.o.webDist)
+		if err != nil {
+			return err
+		}
+		e.globals = append(e.globals, p)
 		p, err = e.startEnvoy()
 		if err != nil {
 			return err
@@ -269,6 +278,9 @@ func (e *env) run() error {
 	// Phase 1: max throughput per transport. The latency rate needs all of it, so servers restart for phase 2.
 	for _, tp := range transports {
 		err := e.withServers(tp, contenders, func(s *session) error {
+			if err := s.preflight(contenders, e); err != nil {
+				return err
+			}
 			log.Printf("== %s max: warmup %s", tp, e.o.warmup)
 			for _, c := range contenders {
 				if _, err := s.round(c, "max", e.o.warmup, 0); err != nil {
@@ -349,7 +361,13 @@ func (e *env) run() error {
 	s := summary.Summary{
 		Date: now.Format("2006-01-02"), Machine: cpu, Arch: runtime.GOOS + "/" + runtime.GOARCH,
 		Rounds: e.o.rounds, DurationS: e.o.duration.Seconds(), Concurrency: e.o.concurrency,
-		Rate: rate, Seed: e.o.seed, Skipped: skipped, Results: e.results(transports, contenders),
+		Rate: rate, Seed: e.o.seed, Skipped: skipped, Results: e.results(transports, contenders, rate),
+		Conns:       map[string]int{loadgen.HTTP1: e.o.conns, loadgen.H2TLS: 1},
+		Compression: "gzip: every server runs its gzip wrapper (Envoy: gzip compressor), every client sends Accept-Encoding: gzip; Connect/gRPC compressors off",
+		Preliminary: e.o.rounds < summary.MinRounds,
+	}
+	if contains(contenders, "grpc-web") {
+		s.ContenderNotes = map[string]string{"grpc-web": "driven by the connect-go gRPC-Web client through Envoy to a grpc-go server, not by the official grpc-web browser client"}
 	}
 	s.Charts = buildCharts(s)
 	b, _ := json.MarshalIndent(s, "", "  ")
@@ -398,6 +416,9 @@ func (e *env) flag(k *cell, r loadgen.Result) bool {
 
 func (e *env) recordMax(tp, c string, r loadgen.Result) {
 	k := e.cell(tp, c)
+	log.Printf("%s max %s: %.0f req/s, loadgen %.2f cores, server %.2f cores, server %.1f µs/req", tp, c, r.RPS,
+		cores(r.LoadgenCPUs, r.DurationS), cores(r.ServerCPUs, r.DurationS), r.ServerCPUUSPerReq)
+	k.maxSrvUS = append(k.maxSrvUS, r.ServerCPUUSPerReq)
 	k.maxRPS = append(k.maxRPS, r.RPS)
 	k.maxLG = append(k.maxLG, cores(r.LoadgenCPUs, r.DurationS))
 	k.maxSrv = append(k.maxSrv, cores(r.ServerCPUs, r.DurationS))
@@ -416,13 +437,14 @@ func (e *env) recordRate(tp, c string, r loadgen.Result) {
 	k.lag = append(k.lag, r.SendLagP99ms)
 	k.rateLG = append(k.rateLG, cores(r.LoadgenCPUs, r.DurationS))
 	k.rateSrv = append(k.rateSrv, cores(r.ServerCPUs, r.DurationS))
+	k.rateSrvUS = append(k.rateSrvUS, r.ServerCPUUSPerReq)
 	k.errors += r.Errors
 	if e.flag(k, r) {
 		k.rateFlagged = true
 	}
 }
 
-func (e *env) results(transports, contenders []string) []summary.Result {
+func (e *env) results(transports, contenders []string, rateRPS int) []summary.Result {
 	var out []summary.Result
 	for _, tp := range []string{loadgen.HTTP1, loadgen.H2TLS} {
 		if !contains(transports, tp) {
@@ -437,13 +459,29 @@ func (e *env) results(transports, contenders []string) []summary.Result {
 			}
 			e2e := summary.NewStat(k.maxRPS)
 			e2e.Flagged = e2e.Flagged || k.maxFlagged
+			lg, srv := summary.Median(k.maxLG), summary.Median(k.maxSrv)
+			reasons := k.reasons
+			bound := len(k.maxLG) > 0 && lg >= srv
+			if bound {
+				e2e.Flagged = true
+				reasons = append(reasons, fmt.Sprintf("client bound: loadgen used %.2f cores, server %.2f; max req/s may be the client's limit", lg, srv))
+			}
+			srvUS := summary.NewStat(k.maxSrvUS)
+			srvUS.Flagged = srvUS.Flagged || k.maxFlagged
+			rateUS := summary.NewStat(k.rateSrvUS)
+			rateUS.Flagged = rateUS.Flagged || k.rateFlagged
+			util := 0.0
+			if e2e.Median > 0 {
+				util = float64(rateRPS) / e2e.Median
+			}
 			out = append(out, summary.Result{
 				Contender: c, Transport: tp, E2ERPS: e2e,
+				ClientBound: bound, ServerCPUUSPerReq: srvUS, RateServerCPUUSPerReq: rateUS, Utilization: util,
 				P50ms: rate(k.p50), P90ms: rate(k.p90), P99ms: rate(k.p99),
 				AchievedRPS: rate(k.achieved), SendLagP99ms: rate(k.lag),
-				MaxLoadgenCores: summary.Median(k.maxLG), MaxServerCores: summary.Median(k.maxSrv),
+				MaxLoadgenCores: lg, MaxServerCores: srv,
 				RateLoadgenCores: summary.Median(k.rateLG), RateServerCores: summary.Median(k.rateSrv),
-				Errors: k.errors, FlaggedRounds: k.flaggedRounds, FlagReasons: k.reasons,
+				Errors: k.errors, FlaggedRounds: k.flaggedRounds, FlagReasons: reasons,
 				ReqBytes: k.reqBytes, RespBytes: k.respBytes, GzipBytes: k.gzipB,
 			})
 		}
@@ -512,7 +550,7 @@ func (e *env) withServers(tp string, contenders []string, fn func(*session) erro
 			continue
 		}
 		a := "127.0.0.1:" + strconv.Itoa(basePort+len(s.addrs))
-		p, err := e.start(srv+"-"+tp, "bin/"+srv, "-addr", a, "-transport", tp)
+		p, err := e.start(srv+"-"+tp, "bin/"+srv, "-addr", a, "-transport", tp, "-gzip")
 		if err != nil {
 			return err
 		}
@@ -539,7 +577,9 @@ func (s *session) pids(c string) []int {
 	if c == "grpc-web" {
 		var pids []int
 		for _, p := range s.e.globals {
-			pids = append(pids, p.cmd.Process.Pid)
+			if p.name != "static" { // idle file server: not part of the API cost
+				pids = append(pids, p.cmd.Process.Pid)
+			}
 		}
 		return pids
 	}
@@ -559,6 +599,20 @@ func (s *session) dead() string {
 		}
 	}
 	return ""
+}
+
+// preflight checks once per contender that the decoded response equals the fixture and was gzipped on the wire.
+func (s *session) preflight(contenders []string, e *env) error {
+	for _, c := range contenders {
+		r, err := s.once(c, "check", 0, 0)
+		if err != nil {
+			return fmt.Errorf("preflight %s %s: %w", c, s.tp, err)
+		}
+		if err := e.save("check", s.tp, 1, r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ready waits until a real fixture call succeeds for every contender, or a server dies, or the timeout hits.
@@ -589,7 +643,7 @@ func (s *session) ready(contenders []string) error {
 func (s *session) once(c, mode string, d time.Duration, rate int) (loadgen.Result, error) {
 	e := s.e
 	args := []string{"-target", c, "-transport", s.tp, "-mode", mode, "-addr", s.addr(c),
-		"-duration", d.String(), "-concurrency", strconv.Itoa(e.o.concurrency)}
+		"-duration", d.String(), "-concurrency", strconv.Itoa(e.o.concurrency), "-conns", strconv.Itoa(e.o.conns)}
 	if rate > 0 {
 		args = append(args, "-rate", strconv.Itoa(rate))
 	}
@@ -616,6 +670,10 @@ func (s *session) once(c, mode string, d time.Duration, rate int) (loadgen.Resul
 		r.LoadgenCPUs = (cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()).Seconds()
 	}
 	r.ServerCPUs = srvCPU
+	// Includes the few priming calls: negligible against thousands of measured ones.
+	if r.Requests > 0 {
+		r.ServerCPUUSPerReq = srvCPU * 1e6 / float64(r.Requests)
+	}
 	if err != nil {
 		return r, fmt.Errorf("loadgen %s %s %s failed: %v %s", c, s.tp, mode, err, stderr.String())
 	}
@@ -656,9 +714,10 @@ func (e *env) start(name, bin string, args ...string) (*proc, error) {
 }
 
 func (e *env) startEnvoy() (*proc, error) {
-	args := []string{e.envoy, "-c", "envoy/envoy.yaml", "--concurrency", "2", "--log-level", "warn"}
+	args := []string{e.envoy, "-c", "envoy/envoy.yaml", "--log-level", "warn"}
 	if e.pinned {
-		args = append([]string{"taskset", "-c", "0,1"}, args...)
+		// Same budget as a Go server: 2 CPUs. Unpinned, Envoy gets every core like the Go servers do.
+		args = append([]string{"taskset", "-c", "0,1"}, append(args, "--concurrency", "2")...)
 	}
 	return e.spawn("envoy", args, os.Environ())
 }
@@ -780,8 +839,9 @@ func (e *env) writeMeta(webrpcVer, cpu string, skipped, contenders, transports [
 		"webrpc_gen_version": webrpcVer, "dependencies": deps, "git_sha": sha,
 		"pinning": e.pinned, "skipped": skipped, "contenders": contenders,
 		"rounds": e.o.rounds, "duration_s": e.o.duration.Seconds(),
-		"warmup_s": e.o.warmup.Seconds(), "concurrency": e.o.concurrency, "quick": e.o.quick,
-		"seed": e.o.seed, "transport_order": transports,
+		"warmup_s": e.o.warmup.Seconds(), "concurrency": e.o.concurrency, "conns": e.o.conns, "quick": e.o.quick,
+		"compression": "http gzip on every contender",
+		"seed":        e.o.seed, "transport_order": transports,
 		"started": started.Format(time.RFC3339),
 	}
 	if !e.pinned {

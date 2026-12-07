@@ -18,8 +18,9 @@ generate: web-deps
 certs:
 	go run ./scripts/gencert -out certs
 
+# Usage: make micro [RUN=results/<run>]. Raw output goes to $(RUN)/micro.txt, else results/micro-<time>.txt.
 micro:
-	go test -run '^$$' -bench . -benchmem ./micro
+	scripts/micro.sh $(RUN)
 
 bench:
 	scripts/run.sh

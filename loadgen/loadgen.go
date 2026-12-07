@@ -41,12 +41,28 @@ const (
 type Config struct {
 	Target      string
 	Transport   string
-	Mode        string // max | rate | size
+	Mode        string // max | rate | size | check
 	Addr        string // host:port
 	Rate        int
 	Duration    time.Duration
-	Concurrency int
-	Cert        string
+	Concurrency int // calls in flight; extra calls queue for a connection, as in a browser
+	// Conns is the connection limit per host on http1: 6 like Chrome when 0. h2tls always uses one.
+	Conns int
+	Cert  string
+}
+
+// ChromeConnsPerHost is Chrome's HTTP/1.1 connection limit per host.
+const ChromeConnsPerHost = 6
+
+// ConnsFor is the connection limit a config runs with.
+func ConnsFor(cfg Config) int {
+	if cfg.Transport == H2TLS {
+		return 1
+	}
+	if cfg.Conns > 0 {
+		return cfg.Conns
+	}
+	return ChromeConnsPerHost
 }
 
 // Result is one JSON line of output. Phase, Round, Retries and the CPU fields are filled in by the runner.
@@ -58,6 +74,7 @@ type Result struct {
 	Round        int      `json:"round,omitempty"`
 	Retries      int      `json:"retries,omitempty"`
 	Concurrency  int      `json:"concurrency,omitempty"`
+	ConnLimit    int      `json:"conn_limit,omitempty"`
 	Gomaxprocs   int      `json:"gomaxprocs,omitempty"`
 	Connections  int64    `json:"connections,omitempty"`
 	DurationS    float64  `json:"duration_s,omitempty"`
@@ -78,6 +95,13 @@ type Result struct {
 	ReqBytes     int64    `json:"req_bytes,omitempty"`
 	RespBytes    int64    `json:"resp_bytes,omitempty"`
 	GzipBytes    int64    `json:"gzip_bytes,omitempty"`
+	// Responses the client had to gunzip, and responses that came back uncompressed.
+	GzipResponses  int64 `json:"gzip_responses,omitempty"`
+	PlainResponses int64 `json:"plain_responses,omitempty"`
+	// Verified: check mode deep-compared the decoded response with the fixture.
+	Verified bool `json:"verified,omitempty"`
+	// ServerCPUUSPerReq is server CPU time over completed calls, filled in by the runner.
+	ServerCPUUSPerReq float64 `json:"server_cpu_us_per_req,omitempty"`
 }
 
 // ErrorRate is the share of failed requests; a round with no calls at all counts as fully failed.
@@ -100,6 +124,9 @@ func Flags(r Result) []string {
 			f = append(f, fmt.Sprintf("send lag p99 %.2f ms > %.0f ms", r.SendLagP99ms, MaxSendLagMs))
 		}
 	}
+	if r.Mode != "size" && r.PlainResponses > 0 {
+		f = append(f, fmt.Sprintf("%d responses were not gzipped", r.PlainResponses))
+	}
 	if r.Transport == H2TLS && r.Mode != "size" && r.Connections > 1 {
 		f = append(f, fmt.Sprintf("h2tls used %d connections, want 1", r.Connections))
 	}
@@ -109,9 +136,10 @@ func Flags(r Result) []string {
 func newTransport(cfg Config, dials *atomic.Int64) (*http.Transport, error) {
 	d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
-		Protocols:           new(http.Protocols),
-		DisableCompression:  true,
-		MaxIdleConnsPerHost: cfg.Concurrency,
+		Protocols: new(http.Protocols),
+		// Like a browser, the transport adds Accept-Encoding: gzip and gunzips; size mode asks for identity itself.
+		DisableCompression:  cfg.Mode == "size",
+		MaxIdleConnsPerHost: max(cfg.Concurrency, ConnsFor(cfg)),
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			dials.Add(1)
 			return d.DialContext(ctx, network, addr)
@@ -129,11 +157,33 @@ func newTransport(cfg Config, dials *atomic.Int64) (*http.Transport, error) {
 		tr.Protocols.SetHTTP2(true)
 		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}
 	} else {
-		// Up to Concurrency connections, one call each, like a browser's per-host pool.
-		tr.MaxConnsPerHost = cfg.Concurrency
+		// Chrome allows 6 HTTP/1.1 connections per host; further calls queue for one.
+		tr.MaxConnsPerHost = ConnsFor(cfg)
 		tr.Protocols.SetHTTP1(true)
 	}
 	return tr, nil
+}
+
+// gzipRT counts responses the transport had to gunzip, to prove the run used compressed responses.
+type gzipRT struct {
+	http.RoundTripper
+	gz, plain atomic.Int64
+}
+
+func (g *gzipRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	// A browser, not the app, owns Accept-Encoding. connect-go pins it to identity, which would hide gzip from
+	// the server and stop Go's transport from gunzipping, so drop it and let the transport negotiate gzip.
+	r = r.Clone(r.Context())
+	r.Header.Del("Accept-Encoding")
+	resp, err := g.RoundTripper.RoundTrip(r)
+	if err == nil {
+		if resp.Uncompressed {
+			g.gz.Add(1)
+		} else {
+			g.plain.Add(1)
+		}
+	}
+	return resp, err
 }
 
 func newClient(rt http.RoundTripper) *http.Client {
@@ -216,7 +266,7 @@ func Run(cfg Config) (Result, error) {
 	if cfg.Mode == "size" {
 		return runSize(cfg, f, res)
 	}
-	if cfg.Mode != "max" && cfg.Mode != "rate" {
+	if cfg.Mode != "max" && cfg.Mode != "rate" && cfg.Mode != "check" {
 		return res, fmt.Errorf("unknown mode %q", cfg.Mode)
 	}
 	if cfg.Mode == "rate" && cfg.Rate < 1 {
@@ -230,7 +280,23 @@ func Run(cfg Config) (Result, error) {
 		return res, err
 	}
 	defer tr.CloseIdleConnections()
-	call := f(baseURL(cfg), newClient(tr))
+	grt := &gzipRT{RoundTripper: tr}
+	call := f(baseURL(cfg), newClient(grt), cfg.Mode == "check")
+	if cfg.Mode == "check" {
+		res.ConnLimit = ConnsFor(cfg)
+		if err := call(context.Background()); err != nil {
+			res.Errors, res.FirstErr = 1, err.Error()
+			return res, err
+		}
+		res.GzipResponses, res.PlainResponses = grt.gz.Load(), grt.plain.Load()
+		res.Verified = true
+		if res.PlainResponses > 0 {
+			err := fmt.Errorf("response was not gzipped although the client sent Accept-Encoding: gzip")
+			res.Errors, res.FirstErr = 1, err.Error()
+			return res, err
+		}
+		return res, nil
+	}
 
 	// Prime outside the measurement. The first call is alone so h2 dials exactly once.
 	if err := call(context.Background()); err != nil {
@@ -269,6 +335,8 @@ func Run(cfg Config) (Result, error) {
 	}
 	ms := func(us int64) float64 { return float64(us) / 1000 }
 	res.Concurrency = cfg.Concurrency
+	res.ConnLimit = ConnsFor(cfg)
+	res.GzipResponses, res.PlainResponses = grt.gz.Load(), grt.plain.Load()
 	res.Connections = dials.Load()
 	res.Requests, res.Errors, res.FirstErr = col.reqs, col.errs, col.firstErr
 	res.P50ms = ms(col.lat.ValueAtQuantile(50))
@@ -358,10 +426,12 @@ func (c *countingBody) Read(p []byte) (int, error) {
 }
 
 func (s *sizeRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
 	if r.Body != nil {
-		r = r.Clone(r.Context())
 		r.Body = &countingBody{ReadCloser: r.Body, n: &s.reqBytes}
 	}
+	// The transport adds no Accept-Encoding in size mode; say identity so no server compresses.
+	r.Header.Set("Accept-Encoding", "identity")
 	resp, err := s.RoundTripper.RoundTrip(r)
 	if err != nil {
 		return resp, err
@@ -388,7 +458,7 @@ func runSize(cfg Config, f factory, res Result) (Result, error) {
 	}
 	defer tr.CloseIdleConnections()
 	rt := &sizeRT{RoundTripper: tr}
-	call := f(baseURL(cfg), newClient(rt))
+	call := f(baseURL(cfg), newClient(rt), false)
 	if err := call(context.Background()); err != nil {
 		res.Errors = 1
 		res.FirstErr = err.Error()

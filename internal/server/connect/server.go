@@ -23,7 +23,8 @@ func Handler() http.Handler {
 	srv := connect.NewServer()
 	pbconnect.RegisterTimelineHandler(srv, &service{resp: fixture.PBResponse()})
 	mux := http.NewServeMux()
-	connecthttp.Mount(mux, srv)
+	// Protocol-level compression stays off; the -gzip HTTP wrapper compresses for every contender alike.
+	connecthttp.Mount(mux, srv, connecthttp.WithCompressors())
 	return mux
 }
 

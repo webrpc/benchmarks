@@ -1,6 +1,9 @@
-# gRPC-Web front for servers/grpc. Run from the repo root: envoy -c envoy/envoy.yaml --concurrency 2
+# gRPC-Web front for servers/grpc. Run from the repo root: envoy -c envoy/envoy.yaml
+# (cmd/bench adds --concurrency 2 only when it pins Envoy to the same 2 CPUs as the Go servers).
 # Ports: 18080 HTTP/1.1 cleartext, 18443 HTTP/2 + TLS 1.3, upstream h2c on 19090,
+# /bench/* goes to servers/static on 19091 (same-origin bench page for the browser runner),
 # admin on 127.0.0.1:19901 (loopback only, for stats and debugging).
+# Responses are gzipped for clients that send Accept-Encoding: gzip, like the Go servers' -gzip wrapper.
 admin:
   address: { socket_address: { address: 127.0.0.1, port_value: 19901 } }
 static_resources:
@@ -20,9 +23,31 @@ static_resources:
                     - name: all
                       domains: ["*"]
                       routes:
+                        - match: { prefix: "/bench/" }
+                          route: { cluster: bench_static, timeout: 0s }
+                          response_headers_to_add:
+                            - header: { key: Cross-Origin-Opener-Policy, value: same-origin }
+                            - header: { key: Cross-Origin-Embedder-Policy, value: require-corp }
+                            - header: { key: Cross-Origin-Resource-Policy, value: same-origin }
                         - match: { prefix: "/" }
                           route: { cluster: grpc_backend, timeout: 0s }
                 http_filters: &filters
+                  # Before grpc_web: responses are encoded in reverse order, so the trailer frame is in the body when gzip runs.
+                  - name: envoy.filters.http.compressor
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.compressor.v3.Compressor
+                      response_direction_config:
+                        common_config:
+                          min_content_length: 100
+                          content_type:
+                            - application/grpc-web
+                            - application/grpc-web+proto
+                            - application/javascript
+                            - text/html
+                      compressor_library:
+                        name: gzip
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.compression.gzip.compressor.v3.Gzip
                   - name: envoy.filters.http.grpc_web
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.grpc_web.v3.GrpcWeb
@@ -51,6 +76,15 @@ static_resources:
                 route_config: *routes
                 http_filters: *filters
   clusters:
+    - name: bench_static
+      type: STATIC
+      connect_timeout: 2s
+      load_assignment:
+        cluster_name: bench_static
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address: { socket_address: { address: 127.0.0.1, port_value: 19091 } }
     - name: grpc_backend
       type: STATIC
       connect_timeout: 2s

@@ -72,7 +72,7 @@ func TestAllTargets(t *testing.T) {
 	for name, h := range handlers {
 		for _, tp := range []string{serve.HTTP1, serve.H2TLS} {
 			t.Run(name+"/"+tp, func(t *testing.T) {
-				srv, err := serve.New(h, tp)
+				srv, err := serve.New(serve.Gzip(h), tp) // every server runs with HTTP gzip on
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -91,6 +91,15 @@ func TestAllTargets(t *testing.T) {
 					t.Fatalf("max: %+v %v", r, err)
 				}
 				checkConnections(t, tp, r)
+				if r.GzipResponses == 0 || r.PlainResponses != 0 {
+					t.Fatalf("max: want only gzipped responses: %+v", r)
+				}
+				cfg.Mode = "check"
+				r, err = loadgen.Run(cfg)
+				if err != nil || !r.Verified || r.GzipResponses != 1 {
+					t.Fatalf("check: %+v %v", r, err)
+				}
+				cfg.Mode = "max"
 				cfg.Mode, cfg.Rate = "rate", 200
 				r, err = loadgen.Run(cfg)
 				if err != nil || r.Requests < 50 || r.P99ms <= 0 || r.AchievedRPS <= 0 {

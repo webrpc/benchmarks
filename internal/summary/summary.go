@@ -32,6 +32,13 @@ type Result struct {
 	// Median CPU cores busy during max rounds, to show who saturated: the 2 pinned loadgen CPUs or the server.
 	MaxLoadgenCores float64 `json:"max_loadgen_cores"`
 	MaxServerCores  float64 `json:"max_server_cores"`
+	// ClientBound: the loadgen used at least as many cores as the server in max rounds, so max req/s may be the client's limit.
+	ClientBound bool `json:"client_bound"`
+	// ServerCPUUSPerReq is server (and Envoy) process CPU time over completed calls, per round: it does not count the client.
+	ServerCPUUSPerReq     Stat `json:"server_cpu_us_per_req"`
+	RateServerCPUUSPerReq Stat `json:"rate_server_cpu_us_per_req"`
+	// Utilization is the common latency rate over this contender's own median max req/s on this transport.
+	Utilization float64 `json:"utilization"`
 	// Median CPU cores busy during the paced rounds.
 	RateLoadgenCores float64  `json:"rate_loadgen_cores"`
 	RateServerCores  float64  `json:"rate_server_cores"`
@@ -73,11 +80,19 @@ type Summary struct {
 	// Concurrency is concurrent calls: one shared connection on h2tls, one connection per call on http1.
 	Concurrency int `json:"concurrency"`
 	// Rate is the one latency rate of every contender and transport.
-	Rate    int      `json:"rate_rps"`
-	Seed    int64    `json:"seed"`
-	Skipped []string `json:"skipped,omitempty"`
-	Results []Result `json:"results"`
-	Charts  []Chart  `json:"charts"`
+	Rate int `json:"rate_rps"`
+	// Conns is the connection limit per transport: Chrome's 6 per host on http1, one on h2tls.
+	Conns map[string]int `json:"conns"`
+	// Compression is how responses were encoded on the wire for every contender.
+	Compression string `json:"compression"`
+	// Preliminary: fewer than 3 rounds; every chart subtitle says so.
+	Preliminary bool `json:"preliminary"`
+	// ContenderNotes names what drives a contender when that is not obvious from its name.
+	ContenderNotes map[string]string `json:"contender_notes,omitempty"`
+	Seed           int64             `json:"seed"`
+	Skipped        []string          `json:"skipped,omitempty"`
+	Results        []Result          `json:"results"`
+	Charts         []Chart           `json:"charts"`
 }
 
 func Median(v []float64) float64 {
@@ -143,6 +158,16 @@ func FormatMs(v float64) string {
 	}
 	return fmt.Sprintf("%.1f ms", v)
 }
+
+func FormatUS(v float64) string {
+	if v < 100 {
+		return fmt.Sprintf("%.1f µs", v)
+	}
+	return fmt.Sprintf("%.0f µs", v)
+}
+
+// MinRounds is the least number of rounds a result needs to be published as final.
+const MinRounds = 3
 
 func FormatBytes(v int64) string {
 	return fmt.Sprintf("%.1f KB", float64(v)/1000)

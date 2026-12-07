@@ -44,7 +44,7 @@ func slug(s string) string {
 	return strings.Trim(slugRe.ReplaceAllString(strings.ToLower(s), "-"), "-")
 }
 
-const flagNote = "hatched bar, \u00b1: flagged (spread >15%, missed pacing, or extra connections), read with caution"
+const flagNote = "hatched bar, \u00b1: flagged (spread >15%, missed pacing, extra connections, ungzipped responses, or client-bound), read with caution"
 
 func render(c summary.Chart, footer string) string {
 	if c.Footer != "" {
