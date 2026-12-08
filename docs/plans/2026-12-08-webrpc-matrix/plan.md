@@ -25,11 +25,10 @@ Clients (rows): Go (sonic), Rust, Node.js (TypeScript), Python, Browser.
 | Rust | ✓ | ✓ | ✓ | ✓ |
 | Node | ✓ | ✓ | ✓ | ✓ |
 | Python | ✓ | ✓ | ✓ | ✓ |
-| Browser | ✓ | – | – | – |
+| Browser | ✓ | ✓ | ✓ | ✓ |
 
-17 cells. Skipped, with the reason shown in the table:
-- Browser→Rust, Browser→Node, Browser→Python: the bench page must be served same-origin
-  with COOP/COEP; only the Go host does that today. Out of scope by decision.
+20 cells. Every host serves the bench page (`web/dist`) same-origin with COOP/COEP.
+Skipped:
 - C# server: the csharp target generates clients only, and `dotnet` is not installed.
 - Kotlin, Dart, Swift: client-only targets, not service-to-service drivers.
 
@@ -60,8 +59,8 @@ Python deps live in a repo-local venv (`matrix/python/.venv`), never system-wide
 - Same driver logic everywhere: W workers, each calls `GetTimeline` in a loop, warmup 2 s,
   measure 10 s. Peak = the W with the highest median req/s.
 - 5 rounds. Each round runs every cell × W once, in shuffled order. Report median with min–max.
-- Browser→Go: existing `web/runner.mjs`, same-origin page from `webrpc-sonic -static`,
-  6 calls in flight, gzip on. The table says so.
+- Browser→each server: existing `web/runner.mjs`, page served same-origin by that host
+  with COOP/COEP, 6 calls in flight, gzip off on every host. The table says so.
 
 ### CPU split
 
@@ -157,7 +156,7 @@ limiting side. Skipped cells show `–` and a footnote with the reason.
    the Go server with errors = 0 and prints the protocol lines.
 5. `cmd/matrix` + `make matrix`. Unit tests for histogram merge, percentiles, limit side,
    peak pick. Verify: `go test ./...`, `go vet ./...` green. Smoke: `make matrix ARGS=-quick`
-   (1 round, 1 s warmup, 5 s measure) fills all 17 cells.
+   (1 round, 1 s warmup, 5 s measure) fills all 20 cells.
 6. Review: one `reviewer` pass over steps 2–5. Fixes in their own commit.
 7. Full run under `caffeinate -dims`, in the background. Asked first. Estimate below.
 8. README: section "webrpc across languages": table, method, caveats:
@@ -172,12 +171,11 @@ limiting side. Skipped cells show `–` and a footnote with the reason.
    Verify: `pnpm lint`, `pnpm test`, `pnpm check`, `pnpm build` green. `designer` review.
 10. Diffs shown before any push.
 
-Full-run estimate: 16 cells × 4 W × 5 rounds × 12 s ≈ 64 min, plus starts and the browser
+Full-run estimate: 16 cells × 4 W × 5 rounds × 12 s ≈ 64 min, plus starts and the 4 browser
 cell ≈ 75 min.
 
 ## Out of scope
 
-- Browser→Rust, Browser→Node, Browser→Python.
 - C#, Kotlin, Dart, Swift.
 - HTTP/2, TLS, gzip in service-to-service cells.
 - Multi-machine runs, core pinning.
