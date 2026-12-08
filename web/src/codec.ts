@@ -1,9 +1,10 @@
-import { fromBinary, fromJson as esFromJson, fromJsonString, toBinary, toJson, toJsonString } from "@bufbuild/protobuf";
+import { fromBinary, fromJsonString, toBinary, toJsonString } from "@bufbuild/protobuf";
 import { TimelineResponseSchema as Schema } from "../gen/es/timeline_pb";
 import { TimelineResponse as GpbResponse } from "../gen/grpcweb/timeline_pb";
+import { TimelineResponse as PbTsResponse } from "../gen/protobuf-ts/timeline";
 import { bytes, requireIsolation, text } from "./fixture";
 import type { Bench, CodecOp, CodecOptions, CodecResult, Stat, View } from "./types";
-import { fromEs, fromGpb, fromJson, touch } from "./view";
+import { fromEs, fromGpb, fromJson, fromPbTs, touch } from "./view";
 
 // All formats work on the 20-tweet response fixture, no network.
 const ready = (async () => {
@@ -86,6 +87,7 @@ const bench: Bench = {
     const obj = JSON.parse(jsonText);
     const msg = fromBinary(Schema, bin);
     const gpb = GpbResponse.deserializeBinary(bin);
+    const pts = PbTsResponse.fromBinary(bin);
 
     const ops: Op[] = [
       {
@@ -116,13 +118,23 @@ const bench: Bench = {
         decodeReturns: "typed-message",
       },
       {
-        // The exact composition the Twirp client uses for JSON bodies.
-        name: "twirp json (JSON.stringify(toJson) / fromJson(JSON.parse))",
-        encode: () => JSON.stringify(toJson(Schema, msg)),
-        decode: () => esFromJson(Schema, JSON.parse(pjText)),
-        encodedView: (o) => fromEs(esFromJson(Schema, JSON.parse(o as string))),
-        decodedView: (o) => fromEs(o as typeof msg),
-        decodeTouch: (o) => (o as typeof msg).tweets.length + (o as typeof msg).nextCursor.length,
+        // What @protobuf-ts/twirp-transport does per call: toBinary on send, fromBinary on the response bytes.
+        name: "protobuf-ts binary (toBinary/fromBinary, twirp-proto)",
+        encode: () => PbTsResponse.toBinary(pts),
+        decode: () => PbTsResponse.fromBinary(bin),
+        encodedView: (o) => fromPbTs(PbTsResponse.fromBinary(o as Uint8Array)),
+        decodedView: (o) => fromPbTs(o as typeof pts),
+        decodeTouch: (o) => (o as typeof pts).tweets.length + (o as typeof pts).nextCursor.length,
+        decodeReturns: "typed-message",
+      },
+      {
+        // What @protobuf-ts/twirp-transport does per call: toJsonString on send, fromJson(response.json()) on receive.
+        name: "protobuf-ts json (toJsonString / fromJson(JSON.parse), twirp-json)",
+        encode: () => PbTsResponse.toJsonString(pts),
+        decode: () => PbTsResponse.fromJson(JSON.parse(pjText)),
+        encodedView: (o) => fromPbTs(PbTsResponse.fromJson(JSON.parse(o as string))),
+        decodedView: (o) => fromPbTs(o as typeof pts),
+        decodeTouch: (o) => (o as typeof pts).tweets.length + (o as typeof pts).nextCursor.length,
         decodeReturns: "typed-message",
       },
       {
@@ -196,7 +208,7 @@ const bench: Bench = {
       userAgent: navigator.userAgent,
       chromiumVersion: brand?.[1] ?? "unknown",
       typedDecodeNote:
-        "webrpc's TypeScript client JSON.parses the body and returns the plain object, so the json ops return plain objects; the protobuf-es and google-protobuf ops return typed message instances. The twirp json op builds a typed message from JSON.",
+        "webrpc's TypeScript client JSON.parses the body and returns the plain object, so the json ops return plain objects; the protobuf-es, protobuf-ts and google-protobuf ops return typed message instances.",
       rounds,
       warmupMs,
       minBatchMs,

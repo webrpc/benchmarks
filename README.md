@@ -22,7 +22,7 @@ Every framework serves the same timeline API from one Go server. The browser loa
         gRPC-Web only:  Chromium ──▶ Envoy (/bench/ static, grpc_web, gzip) ──h2c──▶ Go gRPC server
 ```
 
-Each framework runs its own generated or official client:
+Each framework runs its own generated or official client. Twirp has no JS/TS client of its own; its README lists community ones, and protobuf-ts has the most downloads of the maintained TypeScript options (twirp-ts has had no release since 2022):
 
 | Contender | Browser client | Wire format |
 |---|---|---|
@@ -30,7 +30,7 @@ Each framework runs its own generated or official client:
 | REST | hand-written `fetch` | JSON |
 | grpc-gateway | `openapi-fetch` + `openapi-typescript`, generated from `protoc-gen-openapiv2` | JSON |
 | Connect (json / proto / gRPC-Web) | `@connectrpc/connect-web` | JSON / protobuf / gRPC-Web |
-| Twirp (json / proto) | Twirp client on protobuf-es | JSON / protobuf |
+| Twirp (json / proto) | `@protobuf-ts/twirp-transport` 2.11.1 + `@protobuf-ts/plugin` 2.11.1 (protobuf-ts runtime) | JSON / protobuf |
 | gRPC-Web | official `grpc-web` + google-protobuf, via Envoy | gRPC-Web |
 
 grpc-gateway forwards to a gRPC backend over loopback inside the same process. Its numbers include that hop.

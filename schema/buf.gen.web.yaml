@@ -1,7 +1,7 @@
 version: v2
 clean: true
 plugins:
-  # Messages and Connect service for @bufbuild/protobuf, @connectrpc/connect-web and the Twirp fetch client.
+  # Messages and Connect service for @bufbuild/protobuf and @connectrpc/connect-web.
   - local: [web/node_modules/.bin/protoc-gen-es]
     out: web/gen/es
     opt: [target=ts]
@@ -14,6 +14,10 @@ plugins:
   - local: [web/node_modules/.bin/protoc-gen-grpc-web]
     out: web/gen/grpcweb
     opt: [import_style=commonjs+dts,mode=grpcweb]
+  # protobuf-ts messages (its own runtime) plus the Twirp client stub; @protobuf-ts/twirp-transport sends the calls.
+  - local: [web/node_modules/.bin/protoc-gen-ts]
+    out: web/gen/protobuf-ts
+    opt: [generate_dependencies]
   # OpenAPI 2.0 for grpc-gateway's REST surface; Makefile feeds it to openapi-typescript.
   - local: [go, tool, protoc-gen-openapiv2]
     out: gen/openapi

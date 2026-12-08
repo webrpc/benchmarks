@@ -1,5 +1,6 @@
 import type { TimelineResponse } from "../gen/es/timeline_pb";
 import type { TimelineResponse as GpbResponse } from "../gen/grpcweb/timeline_pb";
+import type { TimelineResponse as PbTsResponse } from "../gen/protobuf-ts/timeline";
 import type { View } from "./types";
 
 interface JsonTweet {
@@ -60,3 +61,18 @@ export function fromGpb(r: GpbResponse): View {
 
 // Cheap per-call touch of a decoded response, so the work cannot be optimized away.
 export const touch = (v: { tweets: unknown[]; nextCursor: string }) => v.tweets.length + v.nextCursor.length;
+
+export function fromPbTs(r: PbTsResponse): View {
+  return {
+    nextCursor: r.nextCursor,
+    tweets: r.tweets.map((t) => [
+      t.id,
+      t.text,
+      t.author?.username ?? "",
+      String(t.author?.followersCount ?? 0n),
+      String(t.metrics?.likeCount ?? 0n),
+      t.replyToId ?? "",
+      Number(t.createdAt?.seconds ?? 0n) * 1000 + (t.createdAt?.nanos ?? 0) / 1e6,
+    ]),
+  };
+}

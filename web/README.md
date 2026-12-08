@@ -51,9 +51,16 @@ Bytes. Gzip is level 9, measured on each bundle on its own; sizes are never subt
 - `contenders.<name>.shippedGzipBytes`: `page.gzipBytes + script.gzipBytes`, what the browser downloads.
   This is the headline size; `client` is secondary.
 - Each contender has its own client module, so a bundle carries only its protocol (no gRPC-Web transport in
-  Connect JSON, no binary path in Twirp JSON). The `google/api/annotations` descriptor stays: stubbing it broke the protobuf-es clients at load..
+  Connect JSON; the Twirp transport carries both its JSON and binary paths, chosen by `sendJson`). The `google/api/annotations` descriptor stays: stubbing it broke the protobuf-es clients at load..
   `connect-web` itself still bundles both Connect codecs, which a contender cannot avoid.
 - `codec`: `codec.js`; a benchmark bundle, not a shipped size.
+
+## Twirp client
+
+Twirp core has no JS/TS client; its README lists community ones. `make generate` runs `protoc-gen-ts` from
+`@protobuf-ts/plugin` 2.11.1 to write `web/gen/protobuf-ts/`, and `src/clients/twirp-{json,proto}.ts` call the generated
+`TimelineClient` through `@protobuf-ts/twirp-transport` 2.11.1 (`sendJson` true / false). Messages use the protobuf-ts
+runtime, so the codec micro measures `protobuf-ts` ops for Twirp, not protobuf-es.
 
 ## grpc-gateway client
 

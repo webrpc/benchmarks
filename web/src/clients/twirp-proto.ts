@@ -1,30 +1,21 @@
-import { fromBinary, toBinary } from "@bufbuild/protobuf";
-import { TimelineRequestSchema, TimelineResponseSchema } from "../../gen/es/timeline_pb";
-import { bytes, check } from "../fixture";
+import { TwirpFetchTransport } from "@protobuf-ts/twirp-transport";
+import { TimelineClient } from "../../gen/protobuf-ts/timeline.client";
+import { TimelineRequest } from "../../gen/protobuf-ts/timeline";
+import { check, bytes } from "../fixture";
 import type { CreateClient } from "../types";
-import { fromEs } from "../view";
-
-const path = "/twirp/timeline.v1.Timeline/GetTimeline";
+import { fromPbTs } from "../view";
 
 const create: CreateClient = async (baseUrl) => {
-  const req = fromBinary(TimelineRequestSchema, await bytes("request.bin"));
-  const request = async (signal?: AbortSignal) => {
-    const res = await fetch(baseUrl + path, {
-      method: "POST",
-      headers: { "Content-Type": "application/protobuf" },
-      body: toBinary(TimelineRequestSchema, req) as BodyInit,
-      signal,
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return fromBinary(TimelineResponseSchema, new Uint8Array(await res.arrayBuffer()));
-  };
+  const client = new TimelineClient(new TwirpFetchTransport({ baseUrl: baseUrl + "/twirp", sendJson: false, useProtoMethodName: true }));
+  const req = TimelineRequest.fromBinary(await bytes("request.bin"));
+  const request = async (signal?: AbortSignal) => (await client.getTimeline(req, { abort: signal })).response;
   return {
     async call(signal) {
       const out = await request(signal);
       check(out.tweets.length, out.tweets[0]?.author?.username);
     },
     async view() {
-      return fromEs(await request());
+      return fromPbTs(await request());
     },
   };
 };

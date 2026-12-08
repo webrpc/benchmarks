@@ -59,7 +59,7 @@ const stubBenchPlumbing = {
     b.onResolve({ filter: /\/(fixture|view)$/ }, (a) => ({ path: a.path.split("/").pop(), namespace: "stub" }));
     b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
       contents:
-        "export const text=()=>'',bytes=()=>new Uint8Array(),check=()=>{},baseUrl=()=>'',fromJson=()=>0,fromEs=()=>0,fromGpb=()=>0;",
+        "export const text=()=>'',bytes=()=>new Uint8Array(),check=()=>{},baseUrl=()=>'',fromJson=()=>0,fromEs=()=>0,fromGpb=()=>0,fromPbTs=()=>0;",
       loader: "js",
     }));
   },
