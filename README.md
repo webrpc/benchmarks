@@ -83,7 +83,82 @@ Each framework runs with its defaults on purpose.
 
 ## Results
 
-Pending the first full run on a dedicated machine. No numbers are published here until then.
+**Device:** Apple M4 Pro (12 cores, 24 GB RAM), macOS 26.7.3 (Darwin 25.6.0), go1.27.4, Node v26.14.0, Chromium 159.0.8154.6, Envoy 1.40.2. Run date 2026-12-08, 20 rounds of 10 s, seed 1796689968791810000, commit `68a1611`, webrpc v0.53.0. 0 errors, 0 retries. Nothing is pinned: servers, load generator and Chromium share all cores.
+
+### Browser max req/s (Chrome, closed loop)
+
+Higher is better. Median of 20 rounds, with min-max in brackets.
+
+| Contender | HTTP/1.1 | HTTP/2 + TLS |
+|---|---:|---:|
+| webrpc (json) | 2,021 (1,887-2,182) | 1,912 (1,784-2,026) |
+| webrpc (json/v2) | 2,024 (1,861-2,153) | 1,938 (1,729-2,084) |
+| webrpc (sonic) | 2,068 (1,899-2,209) | 1,972 (1,770-2,128) |
+| REST (hand-written baseline) | 2,112 (1,897-2,232) | 2,020 (1,761-2,115) |
+| grpc-gateway | 1,491 (1,396-1,637) | 1,479 (1,364-1,567) |
+| gRPC-Web (Envoy) | 1,352 (1,290-1,471) | 1,396 (1,243-1,472) |
+| Connect (json) | 1,546 (1,383-1,663) | 1,457 (1,389-1,558) |
+| Connect (proto) | 1,850 (1,658-1,944) | 1,749 (1,552-1,848) |
+| Connect (gRPC-Web) | 1,779 (1,705-1,914) | 1,695 (1,504-1,810) |
+| Twirp (json) | 1,469 (1,388-1,551) | 1,413 (1,273-1,497) |
+| Twirp (proto) | 1,660 (1,563-1,779) | 1,605 (1,484-1,688) |
+
+### Go server cost and max
+
+A Go load generator drives each server. Server CPU is µs per request, lower is better. Max req/s is the Go client's closed-loop maximum.
+
+| Contender | HTTP/1.1 µs/req | HTTP/1.1 max req/s | HTTP/2 + TLS µs/req | HTTP/2 + TLS max req/s |
+|---|---:|---:|---:|---:|
+| webrpc (json) | 188 | 6,797 † | 213 | 6,791 † |
+| webrpc (json/v2) | 189 | 6,802 † | 213 | 6,834 † |
+| webrpc (sonic) | 163 | 9,747 | 187 | 9,323 |
+| REST (hand-written baseline) | 183 | 6,803 † | 211 | 6,853 † |
+| grpc-gateway | 576 | 2,888 | 552 | 3,164 |
+| gRPC-Web (Envoy) | 260 | 6,557 | 149 | 7,927 † |
+| Connect (json) | 291 | 4,316 † | 321 | 4,548 † |
+| Connect (proto) | 152 | 9,563 † | 170 | 9,486 † |
+| Connect (gRPC-Web) | 164 | 9,086 † | 205 | 9,040 |
+| Twirp (json) | 377 | 3,413 † | 418 | 3,733 † |
+| Twirp (proto) | 156 | 8,766 † | 174 | 8,914 † |
+
+† Client-bound: load generator cores are at least server cores, so max req/s there partly measures the client. µs/req is unaffected. Unmarked rows are not client-bound.
+
+### Browser encode and decode
+
+One response in Chromium, no network, µs per call. Lower is better. `json` returns a plain object. The other codecs return typed messages, so decode is not like for like.
+
+| Codec | Encode µs | Decode µs | Decode returns |
+|---|---:|---:|---|
+| google-protobuf binary (serializeBinary/deserializeBinary) | 310.0 | 88.3 | typed-message |
+| json (JSON.stringify/parse) | 8.5 | 19.6 | plain-object |
+| protobuf-es binary (toBinary/fromBinary) | 47.0 | 63.2 | typed-message |
+| protobuf-es json (toJsonString/fromJsonString) | 61.2 | 144.3 | typed-message |
+| protobuf-ts binary (toBinary/fromBinary, twirp-proto) | 334.0 | 68.3 | typed-message |
+| protobuf-ts json (toJsonString / fromJson(JSON.parse), twirp-json) | 84.5 | 107.3 | typed-message |
+
+### Client bundle size
+
+Gzipped bytes. Client only is the contender's script. Shipped adds the bench page.
+
+| Contender | Client only | Shipped |
+|---|---:|---:|
+| webrpc (json) | 2,029 | 4,251 |
+| webrpc (json/v2) | 2,029 | 4,251 |
+| webrpc (sonic) | 2,029 | 4,251 |
+| REST (hand-written baseline) | 352 | 2,632 |
+| grpc-gateway | 2,805 | 5,032 |
+| gRPC-Web (Envoy) | 72,107 | 74,766 |
+| Connect (json) | 35,032 | 37,252 |
+| Connect (proto) | 35,024 | 37,259 |
+| Connect (gRPC-Web) | 34,674 | 36,928 |
+| Twirp (json) | 14,641 | 16,923 |
+| Twirp (proto) | 14,636 | 16,928 |
+
+### Latency: not published for this run
+
+The browser rate rounds failed the 10 ms dispatch-lag gate in nearly every round. Median dispatch lag was about 20 ms for all contenders, and only 0 to 5 of 20 rounds were clean. That is a harness and timer artifact, not a difference between frameworks. The Go rate rounds for the heaviest JSON servers (grpc-gateway, Connect json, Twirp json) kept 0 of 20 rounds. Their server CPU slows the co-located load generator, so the gate would bias the chart. Latency follows after a harness fix.
+
+Raw data and charts are in the run directory (`results/` is gitignored). Reproduce the run with `make bench ARGS="-rounds 20"`.
 
 A run writes `results/<run>/charts/index.html`. Read it top to bottom:
 
