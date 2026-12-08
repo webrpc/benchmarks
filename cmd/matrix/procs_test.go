@@ -25,3 +25,11 @@ func TestMeterKeepsCPUOfExitedPids(t *testing.T) {
 		t.Errorf("total = %v, want 4.0", got)
 	}
 }
+
+func TestWithEnvReplacesPresetValue(t *testing.T) {
+	got := withEnv([]string{"A=1", "GOMAXPROCS=99", "B=2", "GOMAXPROCSX=7"}, "GOMAXPROCS=4")
+	want := []string{"A=1", "B=2", "GOMAXPROCSX=7", "GOMAXPROCS=4"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("withEnv = %v, want %v", got, want)
+	}
+}

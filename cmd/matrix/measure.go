@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,7 +22,9 @@ type cell struct {
 	host           *host
 	status, reason string
 	runs           map[int][]runOut
+	fails          map[int][]string // driver errors per in-flight value, one per failed round
 	errors         int64
+	failedRuns     int
 }
 
 // runOut is one measured run: one driver process or one browser runner call.
@@ -31,6 +34,7 @@ type runOut struct {
 	hist             hist.Hist
 	p50, p99         float64 // browser only; the browser runner reports percentiles, not a histogram
 	window           float64 // seconds
+	cliWindow        float64 // the driver's own measure window in seconds (elapsed_s)
 	srvCPU, cliCPU   float64 // CPU seconds over the window
 	srvThreads       int
 	cliThreads       int // 0 when the client side is not sampled (browser)
@@ -55,7 +59,6 @@ type browserSummary struct {
 	P50Ms       float64  `json:"p50Ms"`
 	P99Ms       float64  `json:"p99Ms"`
 }
-
 
 type job struct {
 	c *cell
@@ -85,7 +88,7 @@ func (e *env) driverCmd(client, url string, W, C int) *exec.Cmd {
 	switch client {
 	case hostGo:
 		cmd := exec.Command(e.path("bin/matrix-go-client"), append(common, "--procs", K)...)
-		cmd.Env = append(os.Environ(), "GOMAXPROCS="+K)
+		cmd.Env = withEnv(os.Environ(), "GOMAXPROCS="+K)
 		return cmd
 	case hostRust:
 		return exec.Command(e.path("matrix/rust/target/release/client"), append(common, "--threads", K)...)
@@ -117,12 +120,22 @@ func (e *env) serviceRun(client string, h *host, W int, logName string) (runOut,
 	if err != nil {
 		return runOut{}, err
 	}
-	defer p.stop()
 
 	quit := make(chan struct{})
-	defer close(quit)
+	readerDone := make(chan struct{})
+	// The reader must be done before pr closes, or its Scan fails with "file already closed".
+	defer func() {
+		p.stop()
+		close(quit)
+		select {
+		case <-readerDone:
+		case <-time.After(2 * time.Second):
+		}
+		pr.Close()
+	}()
 	lines := make(chan string, 16)
 	go func() {
+		defer close(readerDone)
 		defer close(lines)
 		sc := bufio.NewScanner(pr)
 		for sc.Scan() {
@@ -132,8 +145,12 @@ func (e *env) serviceRun(client string, h *host, W int, logName string) (runOut,
 				return
 			}
 		}
-		if err := sc.Err(); err != nil {
-			fmt.Fprintf(os.Stderr, "reading %s output: %v\n", logName, err)
+		select {
+		case <-quit:
+		default:
+			if err := sc.Err(); err != nil {
+				fmt.Fprintf(os.Stderr, "reading %s output: %v\n", logName, err)
+			}
 		}
 	}()
 
@@ -178,7 +195,7 @@ func (e *env) serviceRun(client string, h *host, W int, logName string) (runOut,
 	}
 	return runOut{
 		requests: sum.Requests, errors: sum.Errors, rps: rps, hist: sum.Hist,
-		window: t1.Sub(t0).Seconds(), srvCPU: s1 - s0, cliCPU: sum.CPUS,
+		window: t1.Sub(t0).Seconds(), cliWindow: sum.ElapsedS, srvCPU: s1 - s0, cliCPU: sum.CPUS,
 		srvThreads: e.S, cliThreads: e.K,
 	}, nil
 }
@@ -197,10 +214,22 @@ func (e *env) browserRun(h *host, W int, logName string) (runOut, error) {
 		return runOut{}, err
 	}
 	defer logf.Close()
-	cmd.Stdout, cmd.Stderr = &stdout, logf
+	// runner.mjs marks its measure window on stderr; the server is sampled at those marks,
+	// not over the whole run, which also covers browser launch and warmup.
 	srvM := newMeter(h.p.pid())
-	srvM.sample()
-	s0 := srvM.total()
+	var s0, s1 float64
+	var sawStart, sawEnd bool
+	cmd.Stdout = &stdout
+	cmd.Stderr = &lineWriter{w: logf, onLine: func(line string) {
+		switch line {
+		case "matrix:measure-start":
+			srvM.sample()
+			s0, sawStart = srvM.total(), true
+		case "matrix:measure-end":
+			srvM.sample()
+			s1, sawEnd = srvM.total(), true
+		}
+	}}
 	p, err := start("browser-runner", cmd)
 	if err != nil {
 		return runOut{}, err
@@ -213,8 +242,12 @@ func (e *env) browserRun(h *host, W int, logName string) (runOut, error) {
 	case <-time.After(e.o.warmup + e.o.duration + 3*time.Minute):
 		return runOut{}, fmt.Errorf("browser runner timed out, see logs/%s", logName)
 	}
-	srvM.sample()
-	s1 := srvM.total()
+
+	srvCPU, srvThreads := s1-s0, e.S
+	if !sawStart || !sawEnd {
+		// An older runner without markers: no honest window, so report no server CPU.
+		srvCPU, srvThreads = 0, 0
+	}
 
 	var r browserSummary
 	if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
@@ -225,8 +258,46 @@ func (e *env) browserRun(h *host, W int, logName string) (runOut, error) {
 	}
 	return runOut{
 		requests: r.Calls, errors: r.Errors, rps: r.CallsPerSec, p50: r.P50Ms, p99: r.P99Ms,
-		window: e.o.duration.Seconds(), srvCPU: s1 - s0, srvThreads: e.S,
+		window: e.o.duration.Seconds(), srvCPU: srvCPU, srvThreads: srvThreads,
 	}, nil
+}
+
+// lineWriter passes bytes through and calls onLine for each complete line.
+type lineWriter struct {
+	w      io.Writer
+	onLine func(string)
+	buf    []byte
+}
+
+func (l *lineWriter) Write(b []byte) (int, error) {
+	n, err := l.w.Write(b)
+	l.buf = append(l.buf, b...)
+	for {
+		i := bytes.IndexByte(l.buf, '\n')
+		if i < 0 {
+			return n, err
+		}
+		l.onLine(string(l.buf[:i]))
+		l.buf = l.buf[i+1:]
+	}
+}
+
+// settle marks a cell failed when some in-flight value never produced a run; other failed rounds
+// only count. It is meant to run once, after the last round.
+func (c *cell) settle(ws []int) {
+	for _, fs := range c.fails {
+		c.failedRuns += len(fs)
+	}
+	if c.status != "ok" {
+		return
+	}
+	for _, w := range ws {
+		if len(c.runs[w]) == 0 && len(c.fails[w]) > 0 {
+			c.status = "failed"
+			c.reason = fmt.Sprintf("W=%d: all %d round(s) failed, last: %s", w, len(c.fails[w]), c.fails[w][len(c.fails[w])-1])
+			return
+		}
+	}
 }
 
 // round runs every runnable cell at every in-flight value once, in shuffled order.
@@ -266,8 +337,10 @@ func (e *env) round(r int) error {
 			if e.ctx.Err() != nil {
 				return e.ctx.Err()
 			}
-			j.c.status = "failed"
-			j.c.reason = fmt.Sprintf("round %d, W=%d: %v", r, j.w, err)
+			if j.c.fails == nil {
+				j.c.fails = map[int][]string{}
+			}
+			j.c.fails[j.w] = append(j.c.fails[j.w], fmt.Sprintf("round %d: %v", r, err))
 			fmt.Printf("%2d/%d  %s -> %s W=%d failed: %v\n", i+1, len(jobs), j.c.client, j.c.server, j.w, err)
 			continue
 		}

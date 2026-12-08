@@ -123,9 +123,11 @@ try {
     if (a.mode === "max") {
       result.concurrency = concurrency;
       result.durationMs = durationMs;
+      console.error("matrix:measure-start");
       const runs = await Promise.all(
         active.map((p, i) => p.evaluate((o) => window.bench.runMax(o), { durationMs, concurrency: shares[i] })),
       );
+      console.error("matrix:measure-end");
       const calls = runs.reduce((n, r) => n + r.calls, 0);
       const errors = runs.reduce((n, r) => n + r.errors + r.timedOut, 0);
       Object.assign(result, {
@@ -143,9 +145,11 @@ try {
       const perTabRate = rate / tabs;
       result.targetRate = rate;
       result.durationMs = durationMs;
+      console.error("matrix:measure-start");
       const runs = await Promise.all(
         active.map((p) => p.evaluate((o) => window.bench.runRate(o), { durationMs, ratePerSec: perTabRate })),
       );
+      console.error("matrix:measure-end");
       const lat = runs.flatMap((r) => r.latenciesMs).sort((x, y) => x - y);
       const scheduled = runs.reduce((n, r) => n + r.scheduled, 0);
       const completed = runs.reduce((n, r) => n + r.completed, 0);

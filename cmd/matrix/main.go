@@ -92,7 +92,7 @@ func parseInflight(s string) ([]int, error) {
 }
 
 // run owns every child process: cleanup kills their groups on return, error, or signal.
-func run(ctx context.Context, o options) error {
+func run(ctx context.Context, o options) (err error) {
 	root, err := os.Getwd()
 	if err != nil {
 		return err
@@ -126,12 +126,18 @@ func run(ctx context.Context, o options) error {
 	fmt.Printf("%d cells ready, %d perf cores: server %d threads, client %d threads\n",
 		countStatus(e.cells, "ok"), e.perf, e.S, e.K)
 
+	// Reports are written on any exit, so an interrupted run keeps its measured rounds.
+	defer func() {
+		if werr := e.writeReports(err != nil); werr != nil && err == nil {
+			err = werr
+		}
+	}()
 	for r := 1; r <= o.rounds; r++ {
-		if err := e.round(r); err != nil {
+		if err = e.round(r); err != nil {
 			return err
 		}
 	}
-	return e.writeReports()
+	return nil
 }
 
 func (e *env) cleanup() {

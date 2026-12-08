@@ -20,7 +20,7 @@ const { values } = parseArgs({
 
 const workers = Number(values.workers)
 const conns = Number(values.conns ?? Math.min(workers, 256))
-const procs = Number(values.procs)
+const requestedProcs = Number(values.procs)
 const warmupMs = Number(values['warmup-ms'])
 const durationMs = Number(values['duration-ms'])
 const requestFixture = new URL('../../../web/fixture/request.json', import.meta.url)
@@ -35,10 +35,11 @@ type ChildMsg =
 
 async function runParent(): Promise<void> {
   if (!values.url) throw new Error('--url is required')
-  for (const [name, n] of [['--workers', workers], ['--conns', conns], ['--procs', procs]] as const) {
+  for (const [name, n] of [['--workers', workers], ['--conns', conns], ['--procs', requestedProcs]] as const) {
     if (!Number.isInteger(n) || n < 1) throw new Error(`${name} must be a positive integer`)
   }
-  if (workers < procs || conns < procs) throw new Error('--workers and --conns must be >= --procs')
+  // Fewer calls in flight than processes: run one process per call.
+  const procs = Math.min(requestedProcs, workers, conns)
 
   const self = fileURLToPath(import.meta.url)
   const children: ChildProcess[] = []

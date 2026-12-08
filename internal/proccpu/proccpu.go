@@ -16,16 +16,17 @@ import (
 func Total(pids []int) float64 {
 	var total float64
 	for _, pid := range pids {
-		total += one(pid)
+		v, _ := one(pid)
+		total += v
 	}
 	return total
 }
 
-// Each is the CPU seconds of every pid that could be read; exited pids are absent.
+// Each is the CPU seconds of every pid that could be read, zero included; exited pids are absent.
 func Each(pids []int) map[int]float64 {
 	out := make(map[int]float64, len(pids))
 	for _, pid := range pids {
-		if v := one(pid); v > 0 {
+		if v, ok := one(pid); ok {
 			out[pid] = v
 		}
 	}
@@ -44,27 +45,27 @@ func Self() float64 {
 	return (d(ru.Utime) + d(ru.Stime)).Seconds()
 }
 
-func one(pid int) float64 {
+func one(pid int) (float64, bool) {
 	if runtime.GOOS == "linux" {
 		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 		if err != nil {
-			return 0
+			return 0, false
 		}
 		// comm may contain spaces; fields after the closing paren start at "state".
 		s := string(b)
 		f := strings.Fields(s[strings.LastIndexByte(s, ')')+1:])
 		if len(f) < 13 {
-			return 0
+			return 0, false
 		}
 		ut, _ := strconv.ParseFloat(f[11], 64)
 		st, _ := strconv.ParseFloat(f[12], 64)
-		return (ut + st) / 100 // CLK_TCK is 100 on Linux
+		return (ut + st) / 100, true // CLK_TCK is 100 on Linux
 	}
 	out, err := exec.Command("ps", "-o", "cputime=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
-		return 0
+		return 0, false
 	}
-	return ParseCPUTime(string(out))
+	return ParseCPUTime(string(out)), true
 }
 
 // ParseCPUTime reads ps's [[H:]M:]S[.cc] format.

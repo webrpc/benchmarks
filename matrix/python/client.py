@@ -114,8 +114,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--warmup-ms", type=int, required=True)
     p.add_argument("--duration-ms", type=int, required=True)
     args = p.parse_args(argv)
-    if args.procs < 1 or args.workers < args.procs or args.conns < args.procs:
-        p.error("need procs >= 1, workers >= procs and conns >= procs")
+    if args.procs < 1 or args.workers < 1 or args.conns < 1:
+        p.error("need procs, workers and conns >= 1")
+    # Fewer calls in flight than processes: run one process per call.
+    args.procs = min(args.procs, args.workers, args.conns)
     if args.warmup_ms < 0 or args.duration_ms <= 0:
         p.error("need warmup-ms >= 0 and duration-ms > 0")
     return args

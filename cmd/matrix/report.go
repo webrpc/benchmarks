@@ -60,6 +60,7 @@ type cellOut struct {
 	ResponseBytes int        `json:"response_bytes"`
 	Settings      settings   `json:"settings"`
 	Errors        int64      `json:"errors"`
+	FailedRuns    int        `json:"failed_runs,omitempty"`
 	Peak          *peakOut   `json:"peak,omitempty"`
 	Sweep         []sweepOut `json:"sweep,omitempty"`
 }
@@ -88,6 +89,7 @@ type matrixOut struct {
 	Servers       []string   `json:"servers"`
 	Clients       []string   `json:"clients"`
 	Cells         []cellOut  `json:"cells"`
+	Partial       bool       `json:"partial,omitempty"`
 }
 
 // aggregate folds the runs of one in-flight value. Latency comes from the merged histogram,
@@ -107,7 +109,7 @@ func aggregate(runs []runOut, W, C int) point {
 		srvCPU += r.srvCPU
 		cliCPU += r.cliCPU
 		srvCap += r.window * float64(r.srvThreads)
-		cliCap += r.window * float64(r.cliThreads)
+		cliCap += r.cliWindow * float64(r.cliThreads)
 	}
 	p := point{W: W, C: C, RPS: summarize(rps), Errors: errs}
 	if merged := mergeHists(hs...); len(merged) > 0 {
@@ -131,7 +133,7 @@ func aggregate(runs []runOut, W, C int) point {
 
 func (e *env) cellReport(c *cell) cellOut {
 	out := cellOut{
-		Client: c.client, Server: c.server, Status: c.status, Reason: c.reason, Errors: c.errors,
+		Client: c.client, Server: c.server, Status: c.status, Reason: c.reason, Errors: c.errors, FailedRuns: c.failedRuns,
 		Settings: settings{Transport: "http1", Gzip: false},
 	}
 	if c.host != nil {
@@ -172,7 +174,7 @@ func (e *env) inflightFor(c *cell) []int {
 	return e.o.inflight
 }
 
-func (e *env) matrix() matrixOut {
+func (e *env) matrix(partial bool) matrixOut {
 	m := matrixOut{
 		Date:          e.started.Format(time.RFC3339),
 		Machine:       machine(),
@@ -185,15 +187,17 @@ func (e *env) matrix() matrixOut {
 		CPUSplit:      splitOut{PerfCores: e.perf, ServerThreads: e.S, ClientThreads: e.K},
 		Servers:       serverNames,
 		Clients:       clientNames,
+		Partial:       partial,
 	}
 	for _, c := range e.cells {
+		c.settle(e.inflightFor(c))
 		m.Cells = append(m.Cells, e.cellReport(c))
 	}
 	return m
 }
 
-func (e *env) writeReports() error {
-	m := e.matrix()
+func (e *env) writeReports(partial bool) error {
+	m := e.matrix(partial)
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
@@ -218,6 +222,9 @@ func markdown(m matrixOut) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# webrpc matrix\n\n")
+	if m.Partial {
+		fmt.Fprintf(&b, "**Partial run:** it stopped before every round finished; only the completed runs are shown.\n\n")
+	}
 	fmt.Fprintf(&b, "Run %s on %s. %d performance cores: server %d threads, client %d threads.\n",
 		m.Date, m.Machine, m.CPUSplit.PerfCores, m.CPUSplit.ServerThreads, m.CPUSplit.ClientThreads)
 	fmt.Fprintf(&b, "%d round(s), %gs warmup, %gs measured, in-flight %s. Peak median req/s shown.\n",

@@ -141,7 +141,7 @@ func (e *env) serverCmd(h *host) *exec.Cmd {
 	switch h.name {
 	case hostGo:
 		cmd = exec.Command(e.path("bin/webrpc-sonic"), "-gzip=false", "-static", static, "-addr", addr)
-		cmd.Env = append(os.Environ(), "GOMAXPROCS="+S)
+		cmd.Env = withEnv(os.Environ(), "GOMAXPROCS="+S)
 	case hostRust:
 		cmd = exec.Command(e.path("matrix/rust/target/release/server"), "--addr", addr, "--threads", S, "--static", static)
 	case hostNode:

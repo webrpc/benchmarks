@@ -89,16 +89,19 @@ async fn run(url: &str, workers: usize, conns: usize, warmup: Duration, duration
         tasks.spawn(worker(client.clone(), request.clone(), permits.clone(), phase.clone()));
     }
     println!("ready");
+    std::io::Write::flush(&mut std::io::stdout()).expect("flush stdout");
     tokio::time::sleep(warmup).await;
     phase.store(MEASURE, Ordering::Relaxed);
     let cpu0 = cpu_seconds();
     println!("start");
+    std::io::Write::flush(&mut std::io::stdout()).expect("flush stdout");
     let began = Instant::now();
     tokio::time::sleep(duration).await;
     phase.store(DONE, Ordering::Relaxed);
     let elapsed_s = began.elapsed().as_secs_f64();
     let cpu_s = cpu_seconds() - cpu0;
     println!("end");
+    std::io::Write::flush(&mut std::io::stdout()).expect("flush stdout");
 
     let mut total = Tally::default();
     while let Some(joined) = tasks.join_next().await {

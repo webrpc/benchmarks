@@ -63,6 +63,8 @@ def with_static(app: Callable[..., Awaitable[Any]], root: Path) -> Callable[...,
 
     async def wrapped(scope, receive, send):
         if scope["type"] == "http" and scope["path"].startswith(STATIC_PREFIX):
+            if scope["method"] not in ("GET", "HEAD"):
+                return await send_bytes(send, 405, "text/plain; charset=utf-8", b"method not allowed")
             await serve_static(root, scope["path"][len(STATIC_PREFIX):], send)
             return
         await app(scope, receive, send)
@@ -77,6 +79,10 @@ async def serve_static(root: Path, rel: str, send) -> None:
         return await send_bytes(send, 404, "text/plain; charset=utf-8", b"not found")
     path = root.joinpath(*parts)
     try:
+        # A symlink inside root must not lead out of it.
+        path = path.resolve(strict=True)
+        if not path.is_relative_to(root):
+            raise OSError
         body = path.read_bytes()
     except OSError:
         return await send_bytes(send, 404, "text/plain; charset=utf-8", b"not found")

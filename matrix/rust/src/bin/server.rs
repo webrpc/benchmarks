@@ -58,7 +58,11 @@ impl Service<Request<Incoming>> for Front {
 
     fn call(&mut self, req: Request<Incoming>) -> Self::Future {
         if let (Some(dir), Some(rel)) = (&self.static_dir, req.uri().path().strip_prefix(STATIC_PREFIX)) {
-            let res = serve_static(dir, rel);
+            let res = if matches!(*req.method(), http::Method::GET | http::Method::HEAD) {
+                serve_static(dir, rel)
+            } else {
+                reply(StatusCode::METHOD_NOT_ALLOWED, Vec::from(&b"method not allowed"[..]), "text/plain; charset=utf-8")
+            };
             return Box::pin(async move { Ok(res) });
         }
         let mut rpc = self.rpc.clone();
@@ -113,6 +117,14 @@ fn serve_static(dir: &Path, rel: &str) -> Response<Body> {
             "" | "." | ".." => return reply(StatusCode::NOT_FOUND, Vec::from(&b"not found"[..]), "text/plain; charset=utf-8"),
             part => path.push(part),
         }
+    }
+    // A symlink inside dir must not lead out of it.
+    let inside = match (path.canonicalize(), dir.canonicalize()) {
+        (Ok(p), Ok(d)) => p.starts_with(d),
+        _ => false,
+    };
+    if !inside {
+        return reply(StatusCode::NOT_FOUND, Vec::from(&b"not found"[..]), "text/plain; charset=utf-8");
     }
     match std::fs::read(&path) {
         Ok(bytes) => reply(StatusCode::OK, bytes, content_type(&path)),

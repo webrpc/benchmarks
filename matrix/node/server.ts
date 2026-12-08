@@ -1,8 +1,8 @@
 import cluster from 'node:cluster'
 import { readFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, realpath } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { extname, join, resolve } from 'node:path'
+import { extname, join, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import { serveTimelineRpc, type GetTimelineResponse, type TimelineServer } from './gen/timeline.gen'
 
@@ -71,7 +71,7 @@ function startWorker(): void {
   const server = createServer(async (req, res) => {
     try {
       const pathname = (req.url ?? '/').split('?')[0]
-      if (staticDir && pathname.startsWith(STATIC_PREFIX)) return await serveStatic(res, pathname.slice(STATIC_PREFIX.length))
+      if (staticDir && pathname.startsWith(STATIC_PREFIX)) return await serveStatic(req, res, pathname.slice(STATIC_PREFIX.length))
       const webRes = (await serveTimelineRpc(service, undefined, await toWebRequest(req))) ?? new Response('not found', { status: 404 })
       await writeWebResponse(res, webRes)
     } catch {
@@ -86,12 +86,16 @@ function startWorker(): void {
 }
 
 // Refuses empty, "." and ".." segments; a trailing slash serves index.html.
-async function serveStatic(res: ServerResponse, rel: string): Promise<void> {
+async function serveStatic(req: IncomingMessage, res: ServerResponse, rel: string): Promise<void> {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return sendStatic(res, 405, 'text/plain; charset=utf-8', 'method not allowed')
   const parts = (rel === '' || rel.endsWith('/') ? `${rel}index.html` : rel).split('/')
   if (parts.some((p) => p === '' || p === '.' || p === '..')) return sendStatic(res, 404, 'text/plain; charset=utf-8', 'not found')
   const file = join(staticDir, ...parts)
   try {
-    const body = await readFile(file)
+    // A symlink inside the root must not lead out of it.
+    const real = await realpath(file)
+    if (!real.startsWith((await realpath(staticDir)) + sep)) return sendStatic(res, 404, 'text/plain; charset=utf-8', 'not found')
+    const body = await readFile(real)
     sendStatic(res, 200, CONTENT_TYPES[extname(file).slice(1)] ?? 'application/octet-stream', body)
   } catch {
     sendStatic(res, 404, 'text/plain; charset=utf-8', 'not found')

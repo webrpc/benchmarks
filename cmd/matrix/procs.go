@@ -19,6 +19,7 @@ type proc struct {
 	name string
 	cmd  *exec.Cmd
 	done chan struct{}
+	once sync.Once
 }
 
 func (p *proc) pid() int { return p.cmd.Process.Pid }
@@ -38,14 +39,38 @@ func start(name string, cmd *exec.Cmd) (*proc, error) {
 }
 
 // stop signals the whole process group, then kills it if it does not exit within 5 s.
+// It runs once; an already exited process is not signaled, since its pid may be reused.
 func (p *proc) stop() {
-	syscall.Kill(-p.pid(), syscall.SIGTERM)
-	select {
-	case <-p.done:
-	case <-time.After(5 * time.Second):
-		syscall.Kill(-p.pid(), syscall.SIGKILL)
-		<-p.done
+	p.once.Do(func() {
+		select {
+		case <-p.done:
+			return
+		default:
+		}
+		syscall.Kill(-p.pid(), syscall.SIGTERM)
+		select {
+		case <-p.done:
+		case <-time.After(5 * time.Second):
+			syscall.Kill(-p.pid(), syscall.SIGKILL)
+			<-p.done
+		}
+	})
+}
+
+// withEnv returns base with each KEY=value set, dropping any earlier entry for the same key.
+func withEnv(base []string, kv ...string) []string {
+	drop := map[string]bool{}
+	for _, e := range kv {
+		drop[e[:strings.IndexByte(e, '=')+1]] = true
 	}
+	var out []string
+	for _, e := range base {
+		if i := strings.IndexByte(e, '='); i >= 0 && drop[e[:i+1]] {
+			continue
+		}
+		out = append(out, e)
+	}
+	return append(out, kv...)
 }
 
 // descendants returns root and every process below it, from one ps snapshot.
