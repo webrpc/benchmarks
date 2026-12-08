@@ -45,6 +45,28 @@ func fakeGRPCWeb() http.Handler {
 	})
 }
 
+func TestCheckWithoutGzip(t *testing.T) {
+	srv, err := serve.New(srvsonic.Handler(), serve.HTTP1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go serve.Serve(srv, ln, serve.HTTP1, "", "")
+	t.Cleanup(func() { srv.Close() })
+	cfg := loadgen.Config{Target: "webrpc-sonic", Transport: serve.HTTP1, Addr: ln.Addr().String(), Mode: "check", NoGzip: true}
+	r, err := loadgen.Run(cfg)
+	if err != nil || !r.Verified || r.GzipResponses != 0 || r.PlainResponses != 1 {
+		t.Fatalf("check without gzip: %+v %v", r, err)
+	}
+	cfg.NoGzip = false
+	if _, err := loadgen.Run(cfg); err == nil {
+		t.Fatal("check with gzip: want an error for a plain response")
+	}
+}
+
 func TestAllTargets(t *testing.T) {
 	dir := t.TempDir()
 	cert, key := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")

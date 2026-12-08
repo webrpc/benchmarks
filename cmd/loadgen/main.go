@@ -26,9 +26,11 @@ func main() {
 	flag.StringVar(&cfg.Addr, "addr", "127.0.0.1:8080", "server host:port")
 	flag.StringVar(&cfg.Cert, "cert", "certs/cert.pem", "certificate to trust (h2tls)")
 	flag.Float64Var(&cfg.MaxSendLagMs, "max-send-lag-ms", loadgen.DefaultMaxSendLagMs, "flag a paced round whose send lag p99 exceeds this")
+	gzip := flag.Bool("gzip", true, "check: expect and assert gzipped responses; false for servers run with gzip off")
 	pids := flag.String("server-pids", "", "comma-separated server PIDs whose CPU is sampled over the timed window")
 	pf := prof.Register()
 	flag.Parse()
+	cfg.NoGzip = !*gzip
 	for _, p := range strings.Split(*pids, ",") {
 		if n, err := strconv.Atoi(strings.TrimSpace(p)); err == nil {
 			cfg.ServerPIDs = append(cfg.ServerPIDs, n)

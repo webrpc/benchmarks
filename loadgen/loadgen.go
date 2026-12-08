@@ -51,6 +51,8 @@ type Config struct {
 	// Conns is the connection limit per host on http1: 6 like Chrome when 0. h2tls always uses one.
 	Conns int
 	Cert  string
+	// NoGzip sends no Accept-Encoding and skips the gzipped-response check, for servers run with gzip off.
+	NoGzip bool
 	// MaxSendLagMs is the send lag p99 above which a paced round is flagged (default DefaultMaxSendLagMs).
 	MaxSendLagMs float64
 	// ServerPIDs are sampled for CPU time over the timed window only, after priming.
@@ -157,7 +159,7 @@ func newTransport(cfg Config, dials *atomic.Int64, open, peak *atomic.Int64) (*h
 	tr := &http.Transport{
 		Protocols: new(http.Protocols),
 		// Like a browser, the transport adds Accept-Encoding: gzip and gunzips; size mode asks for identity itself.
-		DisableCompression:  cfg.Mode == "size",
+		DisableCompression:  cfg.Mode == "size" || cfg.NoGzip,
 		MaxIdleConnsPerHost: max(cfg.Concurrency, ConnsFor(cfg)),
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			c, err := d.DialContext(ctx, network, addr)
@@ -328,7 +330,7 @@ func Run(cfg Config) (Result, error) {
 		}
 		res.GzipResponses, res.PlainResponses = grt.gz.Load(), grt.plain.Load()
 		res.Verified = true
-		if res.PlainResponses > 0 {
+		if res.PlainResponses > 0 && !cfg.NoGzip {
 			err := fmt.Errorf("response was not gzipped although the client sent Accept-Encoding: gzip")
 			res.Errors, res.FirstErr = 1, err.Error()
 			return res, err
