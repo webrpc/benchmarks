@@ -172,7 +172,7 @@ limiting side. Skipped cells show `–` and a footnote with the reason.
 10. Diffs shown before any push.
 
 Full-run estimate: 16 cells × 4 W × 5 rounds × 12 s ≈ 64 min, plus starts and the 4 browser
-cell ≈ 75 min.
+cells ≈ 78 min.
 
 ## Out of scope
 
