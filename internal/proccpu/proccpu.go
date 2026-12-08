@@ -21,6 +21,17 @@ func Total(pids []int) float64 {
 	return total
 }
 
+// Each is the CPU seconds of every pid that could be read; exited pids are absent.
+func Each(pids []int) map[int]float64 {
+	out := make(map[int]float64, len(pids))
+	for _, pid := range pids {
+		if v := one(pid); v > 0 {
+			out[pid] = v
+		}
+	}
+	return out
+}
+
 // Self is this process's CPU seconds so far.
 func Self() float64 {
 	var ru syscall.Rusage

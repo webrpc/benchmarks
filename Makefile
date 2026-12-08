@@ -1,7 +1,7 @@
 WEBRPC_GEN ?= go tool webrpc-gen
 SCHEMA     := schema/timeline.ridl
 
-.PHONY: generate web-deps web-build setup certs micro bench bench-quick charts clean
+.PHONY: generate web-deps web-build setup certs micro bench bench-quick charts matrix clean
 
 web-deps:
 	pnpm -C web install --frozen-lockfile
@@ -43,6 +43,11 @@ bench-quick: web-build
 # Usage: make charts SUMMARY=results/<run>/summary.json
 charts:
 	go run ./cmd/charts -summary $(SUMMARY)
+
+# Usage: make matrix [ARGS=-quick]. webrpc-only language matrix; writes results/<run>/matrix.{json,md}.
+# Needs web/dist from `make web-build`; the orchestrator checks it exists.
+matrix:
+	go run ./cmd/matrix $(ARGS)
 
 clean:
 	rm -rf certs bin
