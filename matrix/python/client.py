@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import multiprocessing as mp
+import resource
 import ssl
 import sys
 import time
@@ -32,6 +33,11 @@ def bucket(us: int) -> int:
         return us
     scale = 10 ** (len(str(us)) - 2)
     return us // scale * scale
+
+
+def cpu_seconds() -> float:
+    ru = resource.getrusage(resource.RUSAGE_SELF)
+    return ru.ru_utime + ru.ru_stime
 
 
 def split(total: int, parts: int) -> list[int]:
@@ -77,8 +83,15 @@ async def drive(args: argparse.Namespace, workers: int, conns: int, ready, go, t
         warm_s = args.warmup_ms / 1000
         meas = (t0 + warm_s, t0 + warm_s + args.duration_ms / 1000)
         await asyncio.sleep(max(0.0, t0 - time.monotonic()))
-        out = {"requests": 0, "errors": 0, "hist": Counter()}
-        await asyncio.gather(*(worker(client, req, meas[1], meas, out) for _ in range(workers)))
+        out = {"requests": 0, "errors": 0, "hist": Counter(), "cpu_s": 0.0}
+
+        async def sample_cpu() -> None:
+            await asyncio.sleep(max(0.0, meas[0] - time.monotonic()))
+            cpu0 = cpu_seconds()
+            await asyncio.sleep(max(0.0, meas[1] - time.monotonic()))
+            out["cpu_s"] = cpu_seconds() - cpu0
+
+        await asyncio.gather(sample_cpu(), *(worker(client, req, meas[1], meas, out) for _ in range(workers)))
         return out
 
 
@@ -86,7 +99,7 @@ def child_main(index, args, workers, conns, ready, go, t0_val, results) -> None:
     try:
         with asyncio.Runner(loop_factory=uvloop.new_event_loop) as runner:
             out = runner.run(drive(args, workers, conns, ready, go, t0_val))
-        results.put({"requests": out["requests"], "errors": out["errors"], "hist": dict(out["hist"])})
+        results.put({"requests": out["requests"], "errors": out["errors"], "hist": dict(out["hist"]), "cpu_s": out["cpu_s"]})
     except Exception as err:
         traceback.print_exc()
         results.put({"error": f"driver process {index}: {err!r}"})
@@ -148,11 +161,13 @@ def main(argv: list[str]) -> int:
     t0_val.value = t0
     go.set()
     time.sleep(max(0.0, t0 + args.warmup_ms / 1000 - time.monotonic()))
+    cpu0 = cpu_seconds()
     print("start", flush=True)
     time.sleep(max(0.0, t0 + (args.warmup_ms + args.duration_ms) / 1000 - time.monotonic()))
+    parent_cpu_s = cpu_seconds() - cpu0
     print("end", flush=True)
 
-    merged = {"requests": 0, "errors": 0, "hist": Counter()}
+    merged = {"requests": 0, "errors": 0, "hist": Counter(), "cpu_s": parent_cpu_s}
     for _ in procs:
         try:
             res = results.get(timeout=args.duration_ms / 1000 + 60)
@@ -162,6 +177,7 @@ def main(argv: list[str]) -> int:
             return fail(res["error"])
         merged["requests"] += res["requests"]
         merged["errors"] += res["errors"]
+        merged["cpu_s"] += res["cpu_s"]
         merged["hist"].update({int(k): v for k, v in res["hist"].items()})
     for proc in procs:
         proc.join()
@@ -170,6 +186,7 @@ def main(argv: list[str]) -> int:
         "requests": merged["requests"],
         "errors": merged["errors"],
         "elapsed_s": args.duration_ms / 1000,
+        "cpu_s": round(merged["cpu_s"], 3),
         "hist": {str(k): v for k, v in sorted(merged["hist"].items())},
     }), flush=True)
     return 0

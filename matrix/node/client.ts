@@ -31,7 +31,7 @@ else await runParent()
 type ChildMsg =
   | { type: 'ready' }
   | { type: 'start' }
-  | { type: 'end'; requests: number; errors: number; elapsed_s: number; hist: Record<string, number> }
+  | { type: 'end'; requests: number; errors: number; elapsed_s: number; hist: Record<string, number>; cpu_s: number }
 
 async function runParent(): Promise<void> {
   if (!values.url) throw new Error('--url is required')
@@ -69,10 +69,12 @@ async function runParent(): Promise<void> {
     const started = waitFor('start')
     for (const child of children) child.send({ type: 'go' })
     await started
+    const cpu0 = process.cpuUsage()
     console.log('start')
     const results = await waitFor('end')
+    const parentCpuS = cpuSeconds(process.cpuUsage(cpu0))
     console.log('end')
-    console.log(JSON.stringify(merge(results)))
+    console.log(JSON.stringify(merge(results, parentCpuS)))
   } catch (err) {
     for (const child of children) child.kill()
     console.error(`client: ${(err as Error).message}`)
@@ -80,7 +82,12 @@ async function runParent(): Promise<void> {
   }
 }
 
-function merge(results: Array<Extract<ChildMsg, { type: 'end' }>>) {
+function cpuSeconds(u: NodeJS.CpuUsage): number {
+  return (u.user + u.system) / 1e6
+}
+
+function merge(results: Array<Extract<ChildMsg, { type: 'end' }>>, parentCpuS: number) {
+  let cpu_s = parentCpuS
   let requests = 0
   let errors = 0
   let elapsed_s = 0
@@ -89,12 +96,13 @@ function merge(results: Array<Extract<ChildMsg, { type: 'end' }>>) {
     requests += r.requests
     errors += r.errors
     elapsed_s = Math.max(elapsed_s, r.elapsed_s)
+    cpu_s += r.cpu_s
     for (const [key, count] of Object.entries(r.hist)) {
       const k = Number(key)
       hist.set(k, (hist.get(k) ?? 0) + count)
     }
   }
-  return { requests, errors, elapsed_s: Number(elapsed_s.toFixed(3)), hist: Object.fromEntries(hist) }
+  return { requests, errors, elapsed_s: Number(elapsed_s.toFixed(3)), hist: Object.fromEntries(hist), cpu_s: Number(cpu_s.toFixed(3)) }
 }
 
 // Even split; the first total % n parts get one extra.
@@ -113,6 +121,7 @@ function runChild(): void {
 
   let winStart = Infinity
   let winEnd = Infinity
+  let cpu0: NodeJS.CpuUsage
   let running = true
   let requests = 0
   let errors = 0
@@ -143,11 +152,13 @@ function runChild(): void {
     if (msg.type !== 'go') return
     for (let i = 0; i < workers; i++) void worker()
     setTimeout(() => {
+      cpu0 = process.cpuUsage()
       winStart = performance.now()
       send({ type: 'start' })
     }, warmupMs)
     setTimeout(() => {
       winEnd = performance.now()
+      const cpu_s = cpuSeconds(process.cpuUsage(cpu0))
       running = false
       // In-flight calls that complete after this point are dropped by the window check.
       send({
@@ -156,6 +167,7 @@ function runChild(): void {
         errors,
         elapsed_s: (winEnd - winStart) / 1000,
         hist: Object.fromEntries(hist),
+        cpu_s,
       }, () => process.exit(0))
     }, warmupMs + durationMs)
   })

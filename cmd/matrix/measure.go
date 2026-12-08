@@ -42,6 +42,7 @@ type driverSummary struct {
 	Errors   int64     `json:"errors"`
 	ElapsedS float64   `json:"elapsed_s"`
 	Hist     hist.Hist `json:"hist"`
+	CPUS     float64   `json:"cpu_s"`
 }
 
 // browserSummary is the JSON web/runner.mjs prints on stdout.
@@ -55,8 +56,6 @@ type browserSummary struct {
 	P99Ms       float64  `json:"p99Ms"`
 }
 
-// pollEvery is how often the CPU of the process trees is sampled during a run.
-const pollEvery = 100 * time.Millisecond
 
 type job struct {
 	c *cell
@@ -140,11 +139,9 @@ func (e *env) serviceRun(client string, h *host, W int, logName string) (runOut,
 
 	timeout := time.NewTimer(e.o.warmup + e.o.duration + time.Minute)
 	defer timeout.Stop()
-	var cliM, srvM *meter
-	stopPoll := make(chan struct{})
-	defer close(stopPoll)
+	srvM := newMeter(h.p.pid())
 	var t0, t1 time.Time
-	var c0, c1, s0, s1 float64
+	var s0, s1 float64
 	var sum *driverSummary
 	for sum == nil {
 		select {
@@ -158,16 +155,11 @@ func (e *env) serviceRun(client string, h *host, W int, logName string) (runOut,
 			}
 			switch {
 			case line == "start":
-				cliM, srvM = newMeter(p.pid()), newMeter(h.p.pid())
-				cliM.sample()
 				srvM.sample()
-				c0, s0, t0 = cliM.total(), srvM.total(), time.Now()
-				go cliM.poll(pollEvery, stopPoll)
-				go srvM.poll(pollEvery, stopPoll)
-			case line == "end" && cliM != nil:
-				cliM.sample()
+				s0, t0 = srvM.total(), time.Now()
+			case line == "end" && !t0.IsZero():
 				srvM.sample()
-				c1, s1, t1 = cliM.total(), srvM.total(), time.Now()
+				s1, t1 = srvM.total(), time.Now()
 			case strings.HasPrefix(line, "{"):
 				var s driverSummary
 				if err := json.Unmarshal([]byte(line), &s); err != nil {
@@ -186,7 +178,7 @@ func (e *env) serviceRun(client string, h *host, W int, logName string) (runOut,
 	}
 	return runOut{
 		requests: sum.Requests, errors: sum.Errors, rps: rps, hist: sum.Hist,
-		window: t1.Sub(t0).Seconds(), srvCPU: s1 - s0, cliCPU: c1 - c0,
+		window: t1.Sub(t0).Seconds(), srvCPU: s1 - s0, cliCPU: sum.CPUS,
 		srvThreads: e.S, cliThreads: e.K,
 	}, nil
 }
@@ -209,9 +201,6 @@ func (e *env) browserRun(h *host, W int, logName string) (runOut, error) {
 	srvM := newMeter(h.p.pid())
 	srvM.sample()
 	s0 := srvM.total()
-	stopPoll := make(chan struct{})
-	defer close(stopPoll)
-	go srvM.poll(pollEvery, stopPoll)
 	p, err := start("browser-runner", cmd)
 	if err != nil {
 		return runOut{}, err

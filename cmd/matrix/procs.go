@@ -80,7 +80,7 @@ func tree(root int, psOut string) []int {
 }
 
 // meter sums CPU over a process tree and keeps the last value seen per pid, so a worker
-// that exits before the final sample still counts. Drivers exit right after their "end" line.
+// that exits between samples still counts. Only servers are metered; drivers report their own.
 type meter struct {
 	root int
 	mu   sync.Mutex
@@ -111,20 +111,6 @@ func (m *meter) total() float64 {
 		t += v
 	}
 	return t
-}
-
-// poll samples every interval until stop is closed, to catch pids before they exit.
-func (m *meter) poll(interval time.Duration, stop <-chan struct{}) {
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-stop:
-			return
-		case <-t.C:
-			m.sample()
-		}
-	}
 }
 
 // portFree reports whether 127.0.0.1:port can be listened on right now.

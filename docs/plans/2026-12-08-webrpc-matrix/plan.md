@@ -78,8 +78,8 @@ Half the performance cores to each side (P = `hw.perflevel0.physicalcpu`, fallba
 
 - req/s, errors (non-200, decode failure, transport error). Errors > 0 flags the cell.
 - p50 and p99 at peak, from a shared histogram (below).
-- Server and client CPU µs/req: process-tree CPU (`internal/proccpu`) sampled at the
-  start and end of the measure window.
+- Server and client CPU µs/req. Server: process-tree CPU (`internal/proccpu`) sampled
+  when the driver prints `start` and `end`. Client: the driver's own `cpu_s`.
 - Utilization per side = CPU seconds / (window × threads). The side with the higher
   utilization is the limit. Both under 0.8 → `neither`.
 
@@ -94,12 +94,17 @@ Every driver is one program with the same CLI:
 stdout, one line each: `ready`, then `start` when warmup ends, then `end` and one JSON line:
 
 ```json
-{"requests": 812345, "errors": 0, "elapsed_s": 10.0, "hist": {"105": 12, "110": 40}}
+{"requests": 812345, "errors": 0, "elapsed_s": 10.0, "cpu_s": 31.2, "hist": {"105": 12, "110": 40}}
 ```
 
 `hist` keys are latency in µs, bucketed to 2 significant digits (v < 100 → v; else
 floor to 2 digits: 1234 → 1200). Multi-process drivers merge buckets before printing.
 The orchestrator merges rounds and computes percentiles.
+
+`cpu_s` is the CPU seconds (user+sys) the driver's own processes used between `start`
+and `end`. Each process samples itself (`getrusage`, `process.cpuUsage()`); multi-process
+drivers sum their children. The orchestrator never polls `ps` for client CPU, because a
+poll costs CPU on the same machine and lowers throughput.
 
 ## API shape
 

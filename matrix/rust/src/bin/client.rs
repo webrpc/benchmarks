@@ -26,6 +26,17 @@ struct Report {
     errors: u64,
     elapsed_s: f64,
     hist: BTreeMap<u64, u64>,
+    cpu_s: f64,
+}
+
+/// User+sys CPU seconds this process has used so far.
+fn cpu_seconds() -> f64 {
+    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } != 0 {
+        return 0.0;
+    }
+    let tv = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+    tv(ru.ru_utime) + tv(ru.ru_stime)
 }
 
 /// Keeps two significant digits: 1234 -> 1200, 99 -> 99.
@@ -80,11 +91,13 @@ async fn run(url: &str, workers: usize, conns: usize, warmup: Duration, duration
     println!("ready");
     tokio::time::sleep(warmup).await;
     phase.store(MEASURE, Ordering::Relaxed);
+    let cpu0 = cpu_seconds();
     println!("start");
     let began = Instant::now();
     tokio::time::sleep(duration).await;
     phase.store(DONE, Ordering::Relaxed);
     let elapsed_s = began.elapsed().as_secs_f64();
+    let cpu_s = cpu_seconds() - cpu0;
     println!("end");
 
     let mut total = Tally::default();
@@ -96,7 +109,7 @@ async fn run(url: &str, workers: usize, conns: usize, warmup: Duration, duration
             *total.hist.entry(k).or_default() += v;
         }
     }
-    Report { requests: total.requests, errors: total.errors, elapsed_s, hist: total.hist }
+    Report { requests: total.requests, errors: total.errors, elapsed_s, hist: total.hist, cpu_s }
 }
 
 async fn worker(

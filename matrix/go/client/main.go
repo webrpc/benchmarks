@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/webrpc/benchmarks/fixture"
@@ -27,6 +28,16 @@ type summary struct {
 	Errors   int64     `json:"errors"`
 	ElapsedS float64   `json:"elapsed_s"`
 	Hist     hist.Hist `json:"hist"`
+	CPUS     float64   `json:"cpu_s"`
+}
+
+// cpuSeconds is the user+sys CPU time this process has used so far.
+func cpuSeconds() float64 {
+	var ru syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
+		return 0
+	}
+	return float64(ru.Utime.Sec+ru.Stime.Sec) + float64(ru.Utime.Usec+ru.Stime.Usec)/1e6
 }
 
 func main() {
@@ -86,12 +97,14 @@ func main() {
 	}
 
 	time.Sleep(time.Until(mStart))
+	cpu0 := cpuSeconds()
 	fmt.Println("start")
 	time.Sleep(time.Until(mEnd))
+	cpuS := cpuSeconds() - cpu0
 	fmt.Println("end")
 	wg.Wait()
 
-	out := summary{ElapsedS: measure.Seconds(), Hist: hist.Hist{}}
+	out := summary{ElapsedS: measure.Seconds(), Hist: hist.Hist{}, CPUS: cpuS}
 	for i := range ws {
 		out.Requests += ws[i].requests
 		out.Errors += ws[i].errors
