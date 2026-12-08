@@ -16,6 +16,7 @@ generate: web-deps
 	web/tools/openapi/node_modules/.bin/openapi-typescript gen/openapi/timeline.openapi.json -o web/gen/openapi/timeline.ts
 	$(WEBRPC_GEN) -schema=$(SCHEMA) -target=typescript -client -out=web/gen/webrpc/timeline.gen.ts
 	go run ./cmd/fixturegen -out web/fixture
+	$(MAKE) generate-matrix
 
 web-build: web-deps
 	pnpm -C web build
@@ -46,3 +47,4 @@ charts:
 clean:
 	rm -rf certs bin
 
+include matrix/gen.mk
