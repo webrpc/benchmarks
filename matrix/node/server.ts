@@ -1,6 +1,8 @@
 import cluster from 'node:cluster'
 import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { extname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { serveTimelineRpc, type GetTimelineResponse, type TimelineServer } from './gen/timeline.gen'
 
@@ -9,9 +11,29 @@ const { values } = parseArgs({
     addr: { type: 'string', default: '127.0.0.1:4260' },
     threads: { type: 'string', default: '1' },
     fixture: { type: 'string', default: new URL('../../../web/fixture/response.json', import.meta.url).pathname },
+    static: { type: 'string', default: '' },
   },
   strict: true,
 })
+
+// Same prefix and headers as internal/server/serve.Static in the Go host.
+const STATIC_PREFIX = '/bench/'
+const STATIC_HEADERS = {
+  'cross-origin-opener-policy': 'same-origin',
+  'cross-origin-embedder-policy': 'require-corp',
+  'cross-origin-resource-policy': 'same-origin',
+}
+const CONTENT_TYPES: Record<string, string> = {
+  html: 'text/html; charset=utf-8',
+  js: 'text/javascript; charset=utf-8',
+  mjs: 'text/javascript; charset=utf-8',
+  json: 'application/json',
+  css: 'text/css; charset=utf-8',
+  wasm: 'application/wasm',
+  svg: 'image/svg+xml',
+  txt: 'text/plain; charset=utf-8',
+}
+const staticDir = values.static ? resolve(values.static) : ''
 
 const threads = Number(values.threads)
 if (!Number.isInteger(threads) || threads < 1) throw new Error(`--threads must be a positive integer, got ${values.threads}`)
@@ -48,6 +70,8 @@ function startWorker(): void {
 
   const server = createServer(async (req, res) => {
     try {
+      const pathname = (req.url ?? '/').split('?')[0]
+      if (staticDir && pathname.startsWith(STATIC_PREFIX)) return await serveStatic(res, pathname.slice(STATIC_PREFIX.length))
       const webRes = (await serveTimelineRpc(service, undefined, await toWebRequest(req))) ?? new Response('not found', { status: 404 })
       await writeWebResponse(res, webRes)
     } catch {
@@ -59,6 +83,24 @@ function startWorker(): void {
 
   // Exit with the primary so no worker is left holding the port.
   if (cluster.isWorker) process.on('disconnect', () => process.exit(0))
+}
+
+// Refuses empty, "." and ".." segments; a trailing slash serves index.html.
+async function serveStatic(res: ServerResponse, rel: string): Promise<void> {
+  const parts = (rel === '' || rel.endsWith('/') ? `${rel}index.html` : rel).split('/')
+  if (parts.some((p) => p === '' || p === '.' || p === '..')) return sendStatic(res, 404, 'text/plain; charset=utf-8', 'not found')
+  const file = join(staticDir, ...parts)
+  try {
+    const body = await readFile(file)
+    sendStatic(res, 200, CONTENT_TYPES[extname(file).slice(1)] ?? 'application/octet-stream', body)
+  } catch {
+    sendStatic(res, 404, 'text/plain; charset=utf-8', 'not found')
+  }
+}
+
+function sendStatic(res: ServerResponse, status: number, contentType: string, body: string | Buffer): void {
+  res.writeHead(status, { ...STATIC_HEADERS, 'content-type': contentType, 'content-length': Buffer.byteLength(body) })
+  res.end(body)
 }
 
 async function toWebRequest(req: IncomingMessage): Promise<Request> {

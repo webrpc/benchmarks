@@ -27,13 +27,13 @@ const (
 	readyTimeout    = 90 * time.Second
 )
 
-// serverNames are the matrix columns; clientNames the rows. The browser row only reaches the Go host.
+// serverNames are the matrix columns; clientNames the rows. Each server also serves the bench page for the browser row.
 var (
 	serverNames = []string{hostGo, hostRust, hostNode, hostPython}
 	clientNames = []string{hostGo, hostRust, hostNode, hostPython, hostBrowser}
 	// hostOrder starts Go first: its response is the byte reference for every other host.
-	hostOrder = []string{hostGo, hostRust, hostNode, hostPython, hostBrowser}
-	hostPorts = map[string]int{hostGo: 18080, hostRust: 18081, hostNode: 18082, hostPython: 18083, hostBrowser: 18090}
+	hostOrder = []string{hostGo, hostRust, hostNode, hostPython}
+	hostPorts = map[string]int{hostGo: 18080, hostRust: 18081, hostNode: 18082, hostPython: 18083}
 )
 
 var httpClient = &http.Client{
@@ -132,23 +132,22 @@ func (e *env) failHost(h *host, reason string) error {
 }
 
 // serverCmd is the command for one host. Server threads are S; Go gets GOMAXPROCS=S.
+// Every host serves web/dist under /bench/ and runs with gzip off.
 func (e *env) serverCmd(h *host) *exec.Cmd {
 	addr := h.addr()
 	S := strconv.Itoa(e.S)
+	static := e.path("web/dist")
 	var cmd *exec.Cmd
 	switch h.name {
 	case hostGo:
-		cmd = exec.Command(e.path("bin/webrpc-sonic"), "-gzip=false", "-addr", addr)
-		cmd.Env = append(os.Environ(), "GOMAXPROCS="+S)
-	case hostBrowser:
-		cmd = exec.Command(e.path("bin/webrpc-sonic"), "-gzip", "-static", e.path("web/dist"), "-addr", addr)
+		cmd = exec.Command(e.path("bin/webrpc-sonic"), "-gzip=false", "-static", static, "-addr", addr)
 		cmd.Env = append(os.Environ(), "GOMAXPROCS="+S)
 	case hostRust:
-		cmd = exec.Command(e.path("matrix/rust/target/release/server"), "--addr", addr, "--threads", S)
+		cmd = exec.Command(e.path("matrix/rust/target/release/server"), "--addr", addr, "--threads", S, "--static", static)
 	case hostNode:
-		cmd = exec.Command("node", e.path("matrix/node/dist/server.js"), "--addr", addr, "--threads", S)
+		cmd = exec.Command("node", e.path("matrix/node/dist/server.js"), "--addr", addr, "--threads", S, "--static", static)
 	case hostPython:
-		cmd = exec.Command(e.path("matrix/python/.venv/bin/python"), "server.py", "--addr", addr, "--threads", S)
+		cmd = exec.Command(e.path("matrix/python/.venv/bin/python"), "server.py", "--addr", addr, "--threads", S, "--static", static)
 		cmd.Dir = e.path("matrix/python")
 	}
 	return cmd
@@ -173,10 +172,9 @@ func (e *env) waitReady(h *host) error {
 	}
 }
 
-// loadgenCheck deep-compares one response against the Go fixture. The browser host serves gzip.
+// loadgenCheck deep-compares one response against the Go fixture. Every host runs gzip off.
 func (e *env) loadgenCheck(h *host) error {
-	args := []string{"-target", "webrpc-sonic", "-mode", "check",
-		"-gzip=" + strconv.FormatBool(h.name == hostBrowser), "-addr", h.addr()}
+	args := []string{"-target", "webrpc-sonic", "-mode", "check", "-gzip=false", "-addr", h.addr()}
 	cmd := exec.CommandContext(e.ctx, e.path("bin/loadgen"), args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -228,20 +226,12 @@ func firstLine(s string) string {
 	return ""
 }
 
-// buildCells makes the 5 x 4 grid. Browser to Rust, Node and Python is skipped by design.
+// buildCells makes the 5 x 4 grid. The browser row runs against the same host as the server column.
 func (e *env) buildCells() {
 	for _, cl := range clientNames {
 		for _, sv := range serverNames {
 			c := &cell{client: cl, server: sv, status: "ok", runs: map[int][]runOut{}}
-			switch {
-			case cl == hostBrowser && sv != hostGo:
-				c.status = "skipped"
-				c.reason = "browser bench page is served same-origin only by the Go host (out of scope)"
-			case cl == hostBrowser:
-				c.host = e.hosts[hostBrowser]
-			default:
-				c.host = e.hosts[sv]
-			}
+			c.host = e.hosts[sv]
 			if c.status == "ok" && !c.host.ok {
 				c.status = "failed"
 				c.reason = c.host.reason

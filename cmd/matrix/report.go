@@ -132,7 +132,7 @@ func aggregate(runs []runOut, W, C int) point {
 func (e *env) cellReport(c *cell) cellOut {
 	out := cellOut{
 		Client: c.client, Server: c.server, Status: c.status, Reason: c.reason, Errors: c.errors,
-		Settings: settings{Transport: "http1", Gzip: c.client == hostBrowser},
+		Settings: settings{Transport: "http1", Gzip: false},
 	}
 	if c.host != nil {
 		out.Verified = c.host.ok
@@ -234,21 +234,12 @@ func markdown(m matrixOut) string {
 	}
 	b.WriteString("\n")
 
-	skipped := ""
 	for _, c := range m.Cells {
-		switch c.Status {
-		case "skipped":
-			if skipped == "" {
-				skipped = c.Reason
-			}
-		case "failed":
+		if c.Status == "failed" {
 			fmt.Fprintf(&b, "- %s to %s failed: %s\n", label[c.Client], label[c.Server], c.Reason)
 		}
 	}
-	if skipped != "" {
-		fmt.Fprintf(&b, "- Browser to Rust, Node, Python skipped: %s.\n", skipped)
-	}
-	fmt.Fprintf(&b, "- Browser row: 6 calls in flight, gzip on, Go host with -static. The browser's own CPU is not sampled.\n")
+	fmt.Fprintf(&b, "- Browser row: 6 calls in flight, gzip off, each host serves the bench page with -static. The browser's own CPU is not sampled.\n")
 	return b.String()
 }
 

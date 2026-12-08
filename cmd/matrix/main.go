@@ -1,4 +1,4 @@
-// Command matrix runs the webrpc language matrix: every client against every server, plus the browser against Go.
+// Command matrix runs the webrpc language matrix: every client against every server, plus the browser against every server.
 // It builds the hosts and drivers, runs the cells in shuffled rounds and writes matrix.json and matrix.md.
 package main
 
