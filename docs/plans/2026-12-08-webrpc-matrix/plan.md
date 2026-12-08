@@ -160,8 +160,12 @@ limiting side. Skipped cells show `–` and a footnote with the reason.
    (1 round, 1 s warmup, 2 s measure) fills all 17 cells.
 6. Review: one `reviewer` pass over steps 2–5. Fixes in their own commit.
 7. Full run under `caffeinate -dims`, in the background. Asked first. Estimate below.
-8. README: section "webrpc across languages": table, method, caveats (one machine, so
-   the numbers are a floor; client and server share it).
+8. README: section "webrpc across languages": table, method, caveats:
+   - One machine, so the numbers are a floor; client and server share it.
+   - Cleartext HTTP/1.1 is the fastest setup; it measures webrpc, not a TLS or HTTP/2 stack.
+   - TLS between services costs more CPU per call, so real throughput is lower.
+   - HTTP/2 multiplexes calls on few connections; it can go either way, and the
+     HTTP stack matters more than webrpc. Python's uvicorn has no HTTP/2.
 9. webrpc.io: `scripts/import-benchmarks.mjs` also reads `matrix.json` and writes
    `src/lib/data/matrix.json`. New section "webrpc across languages" above "Browser
    benchmark": a heatmap table, one title, one caption line, no hatching.
