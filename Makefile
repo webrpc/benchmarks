@@ -12,6 +12,8 @@ generate: web-deps
 	$(WEBRPC_GEN) -schema=$(SCHEMA) -target=golang -pkg=webrpcjsonv2 -json=v2 -server -client -out=gen/webrpcjsonv2/timeline.gen.go
 	$(WEBRPC_GEN) -schema=$(SCHEMA) -target=golang -pkg=webrpcsonic -json=sonic -server -client -out=gen/webrpcsonic/timeline.gen.go
 	go tool buf generate schema --template schema/buf.gen.web.yaml
+	web/tools/openapi/node_modules/.bin/swagger2openapi gen/openapi/timeline.swagger.json -o gen/openapi/timeline.openapi.json
+	web/tools/openapi/node_modules/.bin/openapi-typescript gen/openapi/timeline.openapi.json -o web/gen/openapi/timeline.ts
 	$(WEBRPC_GEN) -schema=$(SCHEMA) -target=typescript -client -out=web/gen/webrpc/timeline.gen.ts
 	go run ./cmd/fixturegen -out web/fixture
 

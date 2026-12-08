@@ -12,7 +12,8 @@
     "@connectrpc/connect": "^2.3.0",
     "@connectrpc/connect-web": "^2.3.0",
     "google-protobuf": "^4.0.3",
-    "grpc-web": "^2.1.1"
+    "grpc-web": "^2.1.1",
+    "openapi-fetch": "^0.17.0"
   },
   "devDependencies": {
     "@bufbuild/protoc-gen-es": "^2.17.0",

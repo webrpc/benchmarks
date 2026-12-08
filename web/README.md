@@ -55,6 +55,14 @@ Bytes. Gzip is level 9, measured on each bundle on its own; sizes are never subt
   `connect-web` itself still bundles both Connect codecs, which a contender cannot avoid.
 - `codec`: `codec.js`; a benchmark bundle, not a shipped size.
 
+## grpc-gateway client
+
+grpc-gateway ships no JS client. `make generate` runs `protoc-gen-openapiv2` (pinned in `go.mod`) to write
+`gen/openapi/timeline.swagger.json`, converts it to OpenAPI 3 with `swagger2openapi`, and runs `openapi-typescript`
+to write `web/gen/openapi/timeline.ts`. `src/clients/grpc-gateway.ts` calls `POST /v1/timeline` through
+`openapi-fetch` with those types. The converters live in `tools/openapi` because `openapi-typescript` needs
+TypeScript 5's compiler API, which the TypeScript 7 typecheck compiler lacks. REST keeps the hand-written fetch.
+
 ## Smoke
 
 `node smoke.mjs [--base <envoy origin>] [contender ...]` after `pnpm build` and `go build -o bin/ ./servers/...`.

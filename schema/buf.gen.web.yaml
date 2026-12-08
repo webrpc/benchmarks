@@ -14,3 +14,7 @@ plugins:
   - local: [web/node_modules/.bin/protoc-gen-grpc-web]
     out: web/gen/grpcweb
     opt: [import_style=commonjs+dts,mode=grpcweb]
+  # OpenAPI 2.0 for grpc-gateway's REST surface; Makefile feeds it to openapi-typescript.
+  - local: [go, tool, protoc-gen-openapiv2]
+    out: gen/openapi
+    opt: [json_names_for_fields=true, allow_merge=true, merge_file_name=timeline]

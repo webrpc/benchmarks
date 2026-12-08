@@ -1,0 +1,242 @@
+{
+    "openapi": "3.0.0",
+    "info": {
+        "title": "timeline.proto",
+        "version": "version not set"
+    },
+    "tags": [
+        {
+            "name": "Timeline"
+        }
+    ],
+    "paths": {
+        "/v1/timeline": {
+            "post": {
+                "operationId": "Timeline_GetTimeline",
+                "responses": {
+                    "200": {
+                        "description": "A successful response.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/v1TimelineResponse"
+                                }
+                            }
+                        }
+                    },
+                    "default": {
+                        "description": "An unexpected error response.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/rpcStatus"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/v1TimelineRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "tags": [
+                    "Timeline"
+                ]
+            }
+        }
+    },
+    "components": {
+        "schemas": {
+            "protobufAny": {
+                "type": "object",
+                "properties": {
+                    "@type": {
+                        "type": "string"
+                    }
+                },
+                "additionalProperties": true
+            },
+            "rpcStatus": {
+                "type": "object",
+                "properties": {
+                    "code": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "message": {
+                        "type": "string"
+                    },
+                    "details": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/protobufAny"
+                        }
+                    }
+                }
+            },
+            "v1Entities": {
+                "type": "object",
+                "properties": {
+                    "hashtags": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    },
+                    "mentions": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    },
+                    "urls": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "v1Metrics": {
+                "type": "object",
+                "properties": {
+                    "retweetCount": {
+                        "type": "string",
+                        "format": "int64"
+                    },
+                    "replyCount": {
+                        "type": "string",
+                        "format": "int64"
+                    },
+                    "likeCount": {
+                        "type": "string",
+                        "format": "int64"
+                    },
+                    "quoteCount": {
+                        "type": "string",
+                        "format": "int64"
+                    },
+                    "impressionCount": {
+                        "type": "string",
+                        "format": "int64"
+                    }
+                }
+            },
+            "v1TimelineRequest": {
+                "type": "object",
+                "properties": {
+                    "userId": {
+                        "type": "string"
+                    },
+                    "cursor": {
+                        "type": "string"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "excludeReplies": {
+                        "type": "boolean"
+                    },
+                    "seenIds": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "v1TimelineResponse": {
+                "type": "object",
+                "properties": {
+                    "tweets": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/v1Tweet"
+                        }
+                    },
+                    "nextCursor": {
+                        "type": "string"
+                    }
+                }
+            },
+            "v1Tweet": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "text": {
+                        "type": "string"
+                    },
+                    "lang": {
+                        "type": "string"
+                    },
+                    "createdAt": {
+                        "type": "string",
+                        "format": "date-time"
+                    },
+                    "author": {
+                        "$ref": "#/components/schemas/v1User"
+                    },
+                    "metrics": {
+                        "$ref": "#/components/schemas/v1Metrics"
+                    },
+                    "entities": {
+                        "$ref": "#/components/schemas/v1Entities"
+                    },
+                    "mediaUrls": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    },
+                    "replyToId": {
+                        "type": "string"
+                    }
+                }
+            },
+            "v1User": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "username": {
+                        "type": "string"
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "description": {
+                        "type": "string"
+                    },
+                    "profileImageUrl": {
+                        "type": "string"
+                    },
+                    "verified": {
+                        "type": "boolean"
+                    },
+                    "followersCount": {
+                        "type": "string",
+                        "format": "int64"
+                    },
+                    "followingCount": {
+                        "type": "string",
+                        "format": "int64"
+                    },
+                    "createdAt": {
+                        "type": "string",
+                        "format": "date-time"
+                    }
+                }
+            }
+        }
+    }
+}

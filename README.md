@@ -27,7 +27,8 @@ Each framework runs its own generated or official client:
 | Contender | Browser client | Wire format |
 |---|---|---|
 | webrpc (json), (json/v2), (sonic) | webrpc-gen TypeScript client | JSON |
-| REST, grpc-gateway | hand-written `fetch` | JSON |
+| REST | hand-written `fetch` | JSON |
+| grpc-gateway | `openapi-fetch` + `openapi-typescript`, generated from `protoc-gen-openapiv2` | JSON |
 | Connect (json / proto / gRPC-Web) | `@connectrpc/connect-web` | JSON / protobuf / gRPC-Web |
 | Twirp (json / proto) | Twirp client on protobuf-es | JSON / protobuf |
 | gRPC-Web | official `grpc-web` + google-protobuf, via Envoy | gRPC-Web |

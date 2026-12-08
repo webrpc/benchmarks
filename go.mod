@@ -6,6 +6,7 @@ tool (
 	connectrpc.com/connect/v2/cmd/protoc-gen-connect-go
 	github.com/bufbuild/buf/cmd/buf
 	github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-grpc-gateway
+	github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-openapiv2
 	github.com/twitchtv/twirp/protoc-gen-twirp
 	github.com/webrpc/webrpc/cmd/webrpc-gen
 	google.golang.org/grpc/cmd/protoc-gen-go-grpc

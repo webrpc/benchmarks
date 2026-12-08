@@ -1,3 +1,7 @@
+packages:
+  - .
+  # Own package so openapi-typescript gets the TypeScript 5 JS compiler API, which the TypeScript 7 typecheck compiler lacks.
+  - tools/openapi
 allowBuilds:
   esbuild: true
   protoc-gen-grpc-web: true
