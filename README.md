@@ -85,6 +85,14 @@ Each framework runs with its defaults on purpose.
 
 **Device:** Apple M4 Pro (12 cores, 24 GB RAM), macOS 26.7.3 (Darwin 25.6.0), go1.27.4, Node v26.14.0, Chromium 159.0.8154.6, Envoy 1.40.2. Run date 2026-12-08, 20 rounds of 10 s, seed 1796689968791810000, commit `68a1611`, webrpc v0.53.0. 0 errors, 0 retries. Nothing is pinned: servers, load generator and Chromium share all cores.
 
+### Payload
+
+Every call is `GetTimeline(req: TimelineRequest) => (tweets: []Tweet, nextCursor: string)`, from `schema/timeline.ridl` (also `schema/timeline.proto`).
+
+A Tweet holds an id, text, language and timestamp. It also holds its author (a User with counts and a profile image URL), Metrics (retweets, replies, likes, quotes, impressions), Entities (hashtags, mentions, URLs), media URLs and an optional reply-to id.
+
+One response carries 20 tweets. The size of the fixture is 13,891 B as JSON, 6,718 B as protobuf and 3,449 B as gzipped JSON.
+
 ### Browser max req/s (Chrome, closed loop)
 
 Higher is better. Median of 20 rounds, with min-max in brackets.
@@ -122,6 +130,17 @@ A Go load generator drives each server. Server CPU is µs per request, lower is 
 | Twirp (proto) | 156 | 8,766 † | 174 | 8,914 † |
 
 † Client-bound: load generator cores are at least server cores, so max req/s there partly measures the client. µs/req is unaffected. Unmarked rows are not client-bound.
+
+### Go JSON codecs in webrpc
+
+Request decode and response encode on webrpc's generated types, averaged over 5 runs of `make micro` (`BenchmarkServer*`).
+
+| Step | [encoding/json](https://pkg.go.dev/encoding/json) | [json/v2](https://pkg.go.dev/encoding/json/v2) | [sonic](https://github.com/bytedance/sonic) |
+|---|---|---|---|
+| Request decode | 2.95 µs | 2.92 µs | 1.10 µs |
+| Response encode | 23.1 µs | 21.7 µs | 20.7 µs |
+
+The server spends about 188 µs of CPU per request with encoding/json, and about 163 µs with sonic. The codec is about 26 µs of that. The rest is HTTP, gzip and webrpc's handler, see [webrpc/webrpc#579](https://github.com/webrpc/webrpc/issues/579). Sonic wins mostly on decode. The response is string-heavy, where encoding/json is already fast.
 
 ### Browser encode and decode
 
