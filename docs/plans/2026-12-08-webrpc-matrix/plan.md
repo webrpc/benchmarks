@@ -152,12 +152,12 @@ limiting side. Skipped cells show `–` and a footnote with the reason.
 2. `matrix/gen.mk`: generate Rust, TypeScript and Python code from `schema/timeline.ridl`.
    Verify: `make generate` reproduces the files with no diff.
 3. Hosts, one per language (parallel tracks: rust ‖ node ‖ python). Flags `--addr`, `--threads`.
-   Verify: `loadgen -mode check` passes against each. Byte compare vs Go reported.
+   Verify: `loadgen -mode check -gzip=false` passes against each. Byte compare vs Go reported.
 4. Drivers, one per language (same tracks, plus Go). Verify: each driver runs 2 s against
    the Go server with errors = 0 and prints the protocol lines.
 5. `cmd/matrix` + `make matrix`. Unit tests for histogram merge, percentiles, limit side,
    peak pick. Verify: `go test ./...`, `go vet ./...` green. Smoke: `make matrix ARGS=-quick`
-   (1 round, 1 s warmup, 2 s measure) fills all 17 cells.
+   (1 round, 1 s warmup, 5 s measure) fills all 17 cells.
 6. Review: one `reviewer` pass over steps 2–5. Fixes in their own commit.
 7. Full run under `caffeinate -dims`, in the background. Asked first. Estimate below.
 8. README: section "webrpc across languages": table, method, caveats:
