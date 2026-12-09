@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -119,5 +122,35 @@ func TestRetriesAndFlaggedRoundsStayOutOfLatencyMedians(t *testing.T) {
 	round(5, 90, 0, "x")
 	if got = e.results([]string{"http1"}, []string{"a"}, 100)[0]; !got.LatencyDropped {
 		t.Fatalf("2 of 5 clean rounds is fewer than half: %+v", got)
+	}
+}
+
+func TestSummarizeRunToleratesMissingPhases(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "raw"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	meta := `{"rounds":2,"duration_s":10,"concurrency":64,"conns":6,"started":"2026-01-02T03:04:05Z","goos":"linux","goarch":"amd64","contenders":["rest"],"transport_order":["http1","h2tls"],"browser":true}`
+	raw := `{"target":"rest","transport":"http1","phase":"max","round":1,"rps":1000}
+{"target":"rest","transport":"http1","phase":"max","round":2,"rps":3000}
+`
+	for name, body := range map[string]string{"meta.json": meta, "raw/max-http1.jsonl": raw, "raw/max-h2tls.jsonl": raw} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := summarizeRun(dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s summary.Summary
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Results) != 2 || s.Results[0].E2ERPS.Median != 2000 || s.Results[0].LatencyRounds != 0 {
+		t.Fatalf("unexpected results: %+v", s.Results)
 	}
 }

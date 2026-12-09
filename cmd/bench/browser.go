@@ -264,17 +264,7 @@ func (e *env) browserMaxPhase(s *session, contenders []string) error {
 				return err
 			}
 			res.Round = r
-			k := e.bcell(s.tp, c)
-			if res.Retries > 0 {
-				k.retries++
-				k.maxFlagged = true
-				k.flaggedRounds++
-				k.reasons = append(k.reasons, fmt.Sprintf("max round %d: retried (an earlier attempt failed; see raw/)", r))
-			}
-			k.maxRPS = append(k.maxRPS, res.CallsPerSec)
-			k.srvUS = append(k.srvUS, res.ServerCPUUSPerReq)
-			k.errors += res.Errors
-			log.Printf("%s browser max %s: %.0f req/s, server %.1f µs/req", s.tp, c, res.CallsPerSec, res.ServerCPUUSPerReq)
+			e.recordBrowserMax(s.tp, c, r, res)
 			if err := e.saveBrowser("max", s.tp, r, res); err != nil {
 				return err
 			}
@@ -300,21 +290,7 @@ func (e *env) browserRatePhase(s *session, contenders []string, rate int) error 
 			if res.DispatchLagP99Ms > e.o.maxDispatchLagMs {
 				res.Flags = append(res.Flags, fmt.Sprintf("dispatch lag p99 %.2f ms > %.0f ms", res.DispatchLagP99Ms, e.o.maxDispatchLagMs))
 			}
-			k := e.bcell(s.tp, c)
-			k.errors += res.Errors + res.TimedOut
-			bad := len(res.Flags) > 0
-			for _, f := range res.Flags {
-				k.reasons = append(k.reasons, fmt.Sprintf("rate round %d: %s", r, f))
-			}
-			if res.Retries > 0 {
-				k.retries++
-				bad = true
-				k.reasons = append(k.reasons, fmt.Sprintf("rate round %d: retried (an earlier attempt failed; see raw/)", r))
-			}
-			if bad {
-				k.flaggedRounds++
-			}
-			k.rateRounds = append(k.rateRounds, brate{res.P50Ms, res.P90Ms, res.P99Ms, res.AchievedRate, res.DispatchLagP99Ms, bad})
+			e.recordBrowserRate(s.tp, c, r, res)
 			if err := e.saveBrowser("rate", s.tp, r, res); err != nil {
 				return err
 			}
@@ -458,4 +434,36 @@ func (e *env) bundles(contenders []string) []summary.BundleSize {
 		}
 	}
 	return out
+}
+
+func (e *env) recordBrowserMax(tp, c string, r int, res browserRun) {
+	k := e.bcell(tp, c)
+	if res.Retries > 0 {
+		k.retries++
+		k.maxFlagged = true
+		k.flaggedRounds++
+		k.reasons = append(k.reasons, fmt.Sprintf("max round %d: retried (an earlier attempt failed; see raw/)", r))
+	}
+	k.maxRPS = append(k.maxRPS, res.CallsPerSec)
+	k.srvUS = append(k.srvUS, res.ServerCPUUSPerReq)
+	k.errors += res.Errors
+	log.Printf("%s browser max %s: %.0f req/s, server %.1f µs/req", tp, c, res.CallsPerSec, res.ServerCPUUSPerReq)
+}
+
+func (e *env) recordBrowserRate(tp, c string, r int, res browserRun) {
+	k := e.bcell(tp, c)
+	k.errors += res.Errors + res.TimedOut
+	bad := len(res.Flags) > 0
+	for _, f := range res.Flags {
+		k.reasons = append(k.reasons, fmt.Sprintf("rate round %d: %s", r, f))
+	}
+	if res.Retries > 0 {
+		k.retries++
+		bad = true
+		k.reasons = append(k.reasons, fmt.Sprintf("rate round %d: retried (an earlier attempt failed; see raw/)", r))
+	}
+	if bad {
+		k.flaggedRounds++
+	}
+	k.rateRounds = append(k.rateRounds, brate{res.P50Ms, res.P90Ms, res.P99Ms, res.AchievedRate, res.DispatchLagP99Ms, bad})
 }

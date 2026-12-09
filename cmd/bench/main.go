@@ -111,6 +111,8 @@ type env struct {
 	codecDone bool
 }
 
+var summarizeDir string
+
 func main() {
 	var o opts
 	flag.IntVar(&o.rounds, "rounds", 10, "measurement rounds per mode")
@@ -130,9 +132,16 @@ func main() {
 	flag.BoolVar(&o.quick, "quick", false, "1 round x 5s, 2s warmup")
 	flag.StringVar(&o.out, "out", "results", "results root directory")
 	flag.Int64Var(&o.seed, "seed", time.Now().UnixNano(), "seed of the contender and transport order shuffles (default: time-based)")
+	flag.StringVar(&summarizeDir, "summarize", "", "rebuild summary.json from this run dir's raw/*.jsonl (e.g. after an interrupted run); runs no servers")
 	flag.Parse()
 	if o.quick {
 		o.rounds, o.duration, o.warmup = 1, 5*time.Second, 2*time.Second
+	}
+	if summarizeDir != "" {
+		if err := summarizeRun(summarizeDir); err != nil {
+			log.Fatalf("summarize: %v", err)
+		}
+		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -417,21 +426,7 @@ func (e *env) run() error {
 		}
 	}
 
-	s := summary.Summary{
-		Date: now.Format("2006-01-02"), Machine: cpu, Arch: runtime.GOOS + "/" + runtime.GOARCH,
-		Rounds: e.o.rounds, DurationS: e.o.duration.Seconds(), Concurrency: e.o.concurrency,
-		Rate: rate, Seed: e.o.seed, Skipped: skipped, Results: e.results(transports, contenders, rate),
-		Conns:       map[string]int{loadgen.HTTP1: e.o.conns, loadgen.H2TLS: 1},
-		Compression: "gzip: every server runs its gzip wrapper (Envoy: gzip compressor), every client sends Accept-Encoding: gzip; Connect/gRPC compressors off",
-		Preliminary: e.o.rounds < summary.MinRounds,
-	}
-	if contains(contenders, "grpc-web") {
-		s.ContenderNotes = map[string]string{"grpc-web": "driven by the connect-go gRPC-Web client through Envoy to a grpc-go server, not by the official grpc-web browser client"}
-	}
-	if e.o.browser {
-		s.Browser = e.browserSummary(transports, contenders, brate)
-	}
-	s.Charts = buildCharts(s)
+	s := e.buildSummary(now.Format("2006-01-02"), cpu, runtime.GOOS+"/"+runtime.GOARCH, skipped, contenders, transports, rate, brate)
 	b, _ := json.MarshalIndent(s, "", "  ")
 	if err := os.WriteFile(filepath.Join(e.runDir, "summary.json"), b, 0o644); err != nil {
 		return err
@@ -448,6 +443,26 @@ func (e *env) run() error {
 	}
 	log.Printf("done: %s", filepath.Join(e.runDir, "summary.json"))
 	return nil
+}
+
+// buildSummary is shared by the live run and -summarize so both produce the same summary.json.
+func (e *env) buildSummary(date, cpu, arch string, skipped, contenders, transports []string, rate, brate int) summary.Summary {
+	s := summary.Summary{
+		Date: date, Machine: cpu, Arch: arch,
+		Rounds: e.o.rounds, DurationS: e.o.duration.Seconds(), Concurrency: e.o.concurrency,
+		Rate: rate, Seed: e.o.seed, Skipped: skipped, Results: e.results(transports, contenders, rate),
+		Conns:       map[string]int{loadgen.HTTP1: e.o.conns, loadgen.H2TLS: 1},
+		Compression: "gzip: every server runs its gzip wrapper (Envoy: gzip compressor), every client sends Accept-Encoding: gzip; Connect/gRPC compressors off",
+		Preliminary: e.o.rounds < summary.MinRounds,
+	}
+	if contains(contenders, "grpc-web") {
+		s.ContenderNotes = map[string]string{"grpc-web": "driven by the connect-go gRPC-Web client through Envoy to a grpc-go server, not by the official grpc-web browser client"}
+	}
+	if e.o.browser {
+		s.Browser = e.browserSummary(transports, contenders, brate)
+	}
+	s.Charts = buildCharts(s)
+	return s
 }
 
 func (e *env) cell(tp, c string) *cell {
