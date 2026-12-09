@@ -4,7 +4,7 @@
 
 This shows what webrpc does service to service, per language. It is a client by server matrix of peak throughput. It is not a framework comparison.
 
-The [browser benchmark](#browser-benchmark) shows about 2,000 req/s. That is one Chromium tab with 6 calls in flight. Read it as one tab, not as webrpc's ceiling.
+The [browser benchmark](#browser-benchmark) shows about 2,800 req/s. That is one Chromium tab with 6 calls in flight. Read it as one tab, not as webrpc's ceiling.
 
 Peak median req/s. Rows are clients, columns are servers.
 
@@ -127,7 +127,9 @@ Each framework runs with its defaults on purpose.
 
 ## Results
 
-**Device:** Apple M4 Pro (12 cores, 24 GB RAM), macOS 26.7.3 (Darwin 25.6.0), go1.27.4, Node v26.14.0, Chromium 159.0.8154.6, Envoy 1.40.2. Run date 2026-12-08, 20 rounds of 10 s, seed 1796689968791810000, commit `68a1611`, webrpc v0.53.0. 0 errors, 0 retries. Nothing is pinned: servers, load generator and Chromium share all cores.
+**Device:** Apple M4 Pro (12 cores, 24 GB RAM), macOS 26.7.3 (Darwin 25.6.0), go1.27.4, Node v26.14.0, Chromium 159.0.8154.6, Envoy 1.40.2. Run date 2026-12-09, 20 rounds of 10 s, seed 1796800489543523000, commit `7c5ed69`, webrpc v0.58.0. 0 errors, 0 retries. Nothing is pinned: servers, load generator and Chromium share all cores.
+
+The run was stopped by hand during its last phase: max throughput, codec and size results are complete; HTTP/2 + TLS latency did not run.
 
 ### Payload
 
@@ -143,17 +145,17 @@ Higher is better. Median of 20 rounds, with min-max in brackets.
 
 | Contender | HTTP/1.1 | HTTP/2 + TLS |
 |---|---:|---:|
-| webrpc (json) | 2,021 (1,887-2,182) | 1,912 (1,784-2,026) |
-| webrpc (json/v2) | 2,024 (1,861-2,153) | 1,938 (1,729-2,084) |
-| webrpc (sonic) | 2,068 (1,899-2,209) | 1,972 (1,770-2,128) |
-| REST (hand-written baseline) | 2,112 (1,897-2,232) | 2,020 (1,761-2,115) |
-| grpc-gateway | 1,491 (1,396-1,637) | 1,479 (1,364-1,567) |
-| gRPC-Web (Envoy) | 1,352 (1,290-1,471) | 1,396 (1,243-1,472) |
-| Connect (json) | 1,546 (1,383-1,663) | 1,457 (1,389-1,558) |
-| Connect (proto) | 1,850 (1,658-1,944) | 1,749 (1,552-1,848) |
-| Connect (gRPC-Web) | 1,779 (1,705-1,914) | 1,695 (1,504-1,810) |
-| Twirp (json) | 1,469 (1,388-1,551) | 1,413 (1,273-1,497) |
-| Twirp (proto) | 1,660 (1,563-1,779) | 1,605 (1,484-1,688) |
+| webrpc (json) | 2,827 (2,792-2,858) | 2,556 (1,816-2,647) |
+| webrpc (json/v2) | 2,831 (2,792-2,862) | 2,586 (1,688-2,640) |
+| webrpc (sonic) | 2,871 (2,809-2,923) | 2,608 (1,669-2,685) |
+| REST (hand-written baseline) | 2,936 (2,905-2,967) | 2,672 (2,141-2,714) |
+| grpc-gateway | 2,183 (2,155-2,222) | 1,955 (1,452-2,014) |
+| gRPC-Web (Envoy) | 1,946 (1,894-1,990) | 1,867 (1,428-1,930) |
+| Connect (json) | 2,214 (2,096-2,252) | 2,021 (1,235-2,076) |
+| Connect (proto) | 2,601 (2,560-2,622) | 2,344 (1,501-2,394) |
+| Connect (gRPC-Web) | 2,502 (2,382-2,524) | 2,260 (1,746-2,310) |
+| Twirp (json) | 2,104 (2,063-2,137) | 1,908 (1,216-1,975) |
+| Twirp (proto) | 2,351 (2,292-2,376) | 2,173 (1,305-2,220) |
 
 ### Go server cost and max
 
@@ -161,17 +163,17 @@ A Go load generator drives each server. Server CPU is µs per request, lower is 
 
 | Contender | HTTP/1.1 µs/req | HTTP/1.1 max req/s | HTTP/2 + TLS µs/req | HTTP/2 + TLS max req/s |
 |---|---:|---:|---:|---:|
-| webrpc (json) | 188 | 6,797 † | 213 | 6,791 † |
-| webrpc (json/v2) | 189 | 6,802 † | 213 | 6,834 † |
-| webrpc (sonic) | 163 | 9,747 | 187 | 9,323 |
-| REST (hand-written baseline) | 183 | 6,803 † | 211 | 6,853 † |
-| grpc-gateway | 576 | 2,888 | 552 | 3,164 |
-| gRPC-Web (Envoy) | 260 | 6,557 | 149 | 7,927 † |
-| Connect (json) | 291 | 4,316 † | 321 | 4,548 † |
-| Connect (proto) | 152 | 9,563 † | 170 | 9,486 † |
-| Connect (gRPC-Web) | 164 | 9,086 † | 205 | 9,040 |
-| Twirp (json) | 377 | 3,413 † | 418 | 3,733 † |
-| Twirp (proto) | 156 | 8,766 † | 174 | 8,914 † |
+| webrpc (json) | 185 | 8,941 † | 221 | 7,102 † |
+| webrpc (json/v2) | 185 | 8,971 † | 217 | 7,535 † |
+| webrpc (sonic) | 162 | 12,921 | 192 | 10,454 |
+| REST (hand-written baseline) | 179 | 8,969 † | 221 | 7,234 † |
+| grpc-gateway | 568 | 3,757 | 566 | 3,450 |
+| gRPC-Web (Envoy) | 234 | 8,661 | 157 | 8,282 † |
+| Connect (json) | 290 | 5,777 † | 325 | 4,972 † |
+| Connect (proto) | 150 | 12,593 † | 181 | 9,500 † |
+| Connect (gRPC-Web) | 161 | 12,035 † | 208 | 9,705 |
+| Twirp (json) | 370 | 4,558 † | 436 | 4,050 † |
+| Twirp (proto) | 152 | 11,644 † | 179 | 9,528 † |
 
 † Client-bound: load generator cores are at least server cores, so max req/s there partly measures the client. µs/req is unaffected. Unmarked rows are not client-bound.
 
@@ -181,10 +183,10 @@ Request decode and response encode on webrpc's generated types, averaged over 5 
 
 | Step | [encoding/json](https://pkg.go.dev/encoding/json) | [json/v2](https://pkg.go.dev/encoding/json/v2) | [sonic](https://github.com/bytedance/sonic) |
 |---|---|---|---|
-| Request decode | 2.95 µs | 2.92 µs | 1.10 µs |
-| Response encode | 23.1 µs | 21.7 µs | 20.7 µs |
+| Request decode | 5.39 µs | 5.49 µs | 1.51 µs |
+| Response encode | 30.7 µs | 29.2 µs | 30.2 µs |
 
-The server spends about 188 µs of CPU per request with encoding/json, and about 163 µs with sonic. The codec is about 26 µs of that. The rest is HTTP, gzip and webrpc's handler, see [webrpc/webrpc#579](https://github.com/webrpc/webrpc/issues/579). Sonic wins mostly on decode. The response is string-heavy, where encoding/json is already fast.
+The server spends about 185 µs of CPU per request with encoding/json, and about 162 µs with sonic. The codec is about 36 µs of that. The rest is HTTP, gzip and webrpc's handler, see [webrpc/webrpc#579](https://github.com/webrpc/webrpc/issues/579). Sonic wins mostly on decode. The response is string-heavy, where encoding/json is already fast.
 
 ### Browser encode and decode
 
@@ -192,12 +194,12 @@ One response in Chromium, no network, µs per call. Lower is better. `json` retu
 
 | Codec | Encode µs | Decode µs | Decode returns |
 |---|---:|---:|---|
-| google-protobuf binary (serializeBinary/deserializeBinary) | 310.0 | 88.3 | typed-message |
-| json (JSON.stringify/parse) | 8.5 | 19.6 | plain-object |
-| protobuf-es binary (toBinary/fromBinary) | 47.0 | 63.2 | typed-message |
-| protobuf-es json (toJsonString/fromJsonString) | 61.2 | 144.3 | typed-message |
-| protobuf-ts binary (toBinary/fromBinary, twirp-proto) | 334.0 | 68.3 | typed-message |
-| protobuf-ts json (toJsonString / fromJson(JSON.parse), twirp-json) | 84.5 | 107.3 | typed-message |
+| google-protobuf binary (serializeBinary/deserializeBinary) | 211.1 | 59.9 | typed-message |
+| json (JSON.stringify/parse) | 5.5 | 13.0 | plain-object |
+| protobuf-es binary (toBinary/fromBinary) | 35.9 | 39.1 | typed-message |
+| protobuf-es json (toJsonString/fromJsonString) | 43.6 | 105.3 | typed-message |
+| protobuf-ts binary (toBinary/fromBinary, twirp-proto) | 224.9 | 39.9 | typed-message |
+| protobuf-ts json (toJsonString / fromJson(JSON.parse), twirp-json) | 51.7 | 70.7 | typed-message |
 
 ### Client bundle size
 
@@ -205,9 +207,9 @@ Gzipped bytes. Client only is the contender's script. Shipped adds the bench pag
 
 | Contender | Client only | Shipped |
 |---|---:|---:|
-| webrpc (json) | 2,029 | 4,251 |
-| webrpc (json/v2) | 2,029 | 4,251 |
-| webrpc (sonic) | 2,029 | 4,251 |
+| webrpc (json) | 2,082 | 4,286 |
+| webrpc (json/v2) | 2,082 | 4,286 |
+| webrpc (sonic) | 2,082 | 4,286 |
 | REST (hand-written baseline) | 352 | 2,632 |
 | grpc-gateway | 2,805 | 5,032 |
 | gRPC-Web (Envoy) | 72,107 | 74,766 |
