@@ -10,13 +10,11 @@ Peak median req/s. Rows are clients, columns are servers.
 
 | client \ server | Go | Rust | Node | Python |
 |---|---|---|---|---|
-| Go | 22,623 | 24,907 | 21,642 | 10,361 |
-| Rust | 26,165 | 31,595 | 27,207 | 11,396 |
-| Node | 14,492 | 16,328 | 14,109 | 8,088 |
-| Python | 2,316 | 2,057 | 1,856 | 2,023 |
-| Browser | 2,948 | 2,948 | 2,599 | 2,395 |
-
-Preliminary: one quick round (1 s warmup, 5 s measured). Replaced by the full 5-round run.
+| Go | 24,052 | 27,506 | 24,640 | 11,789 |
+| Rust | 28,239 | 34,212 | 31,258 | 12,349 |
+| Node | 18,494 | 20,085 | 17,485 | 9,083 |
+| Python | 2,763 | 2,937 | 2,662 | 2,445 |
+| Browser | 2,685 | 2,747 | 2,565 | 2,353 |
 
 - Browser row: 6 calls in flight. The row is browser-bound.
 
